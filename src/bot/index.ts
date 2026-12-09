@@ -2,7 +2,7 @@ import { Bot, Context, InlineKeyboard, session, SessionFlavor } from 'grammy';
 import { run, sequentialize } from '@grammyjs/runner';
 import dotenv from 'dotenv';
 import { dbService, SavedWallet } from '../db/database';
-import { submitClaim, checkEndpointHealth, generateAgentId, ROUND_1_CHOICES, ROUND_2_CHOICES, ROUND_3_CHOICES } from '../services/claimClient';
+import { submitClaim, checkEndpointHealth, checkProxyExitIp, generateAgentId, ROUND_1_CHOICES, ROUND_2_CHOICES, ROUND_3_CHOICES } from '../services/claimClient';
 import { initializePaystackTransaction, verifyPaystackTransaction } from '../services/paystackService';
 
 dotenv.config();
@@ -60,7 +60,8 @@ function getMainKeyboard(telegramId: number) {
     .text('👛 My Wallets', 'cmd_wallets').row()
     .text('⚡ Quick Save', 'cmd_quicksave')
     .text('📊 History', 'cmd_history').row()
-    .text('ℹ️ Help & FAQ', 'cmd_help');
+    .text('ℹ️ Help & FAQ', 'cmd_help')
+    .text('🩺 Endpoint Health', 'btn_health');
 
   if (isAdmin(telegramId)) {
     kb.row().text('🛠 Admin Panel', 'adm_panel');
@@ -446,7 +447,50 @@ bot.callbackQuery('cmd_help', async (ctx) => {
     `2. *Free Trial:* Each user gets ${FREE_CLAIMS_LIMIT} free claim(s). Further claims require the ₦500 one-time unlock via Paystack.\n` +
     `3. *Distribution Schedule:* Rewards are queued for automatic distribution every Friday (First payout: *Friday, December 11, 2026*).`;
 
-  const kb = new InlineKeyboard().text('« Main Menu', 'cmd_main');
+  const kb = new InlineKeyboard()
+    .text('🩺 Endpoint Health', 'btn_health').row()
+    .text('« Main Menu', 'cmd_main');
+  await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+});
+
+bot.callbackQuery('btn_health', async (ctx) => {
+  if (!ctx.from) return;
+  await ctx.answerCallbackQuery({ text: 'Checking endpoint & proxy health...' });
+
+  await ctx.editMessageText(
+    `🩺 *Endpoint & Proxy Health Check*\n\n` +
+    `⏳ Testing sink endpoint & querying Philippines sticky proxy exit-IP in parallel...`,
+    { parse_mode: 'Markdown' }
+  ).catch(() => {});
+
+  const [endpointHealth, proxyInfo] = await Promise.all([
+    checkEndpointHealth(),
+    checkProxyExitIp()
+  ]);
+
+  const endpointStatus = endpointHealth.healthy
+    ? `✅ Healthy (${endpointHealth.status || 200}) · ${endpointHealth.latencyMs || 0}ms`
+    : `❌ Unhealthy (${endpointHealth.error || 'Connection Failed'})`;
+
+  let proxyStatusText = '⚪ Direct Railway IP (`PROXY_URL` not set)';
+  if (proxyInfo.enabled) {
+    if (proxyInfo.ok) {
+      proxyStatusText = `✅ Philippines (PH) · ${proxyInfo.ip} (${proxyInfo.isp || 'Sticky Proxy'}) · ${proxyInfo.latencyMs}ms`;
+    } else {
+      proxyStatusText = `❌ Proxy Error: ${proxyInfo.error || 'Failed'} (${proxyInfo.latencyMs}ms)`;
+    }
+  }
+
+  const text =
+    `🩺 *Gotouchi System Diagnostics*\n\n` +
+    `🌐 *Sink Endpoint:* ${endpointStatus}\n` +
+    `🛡 *Sticky Proxy Routing:* ${proxyStatusText}\n\n` +
+    `Tap **🔄 Re-test** to verify live Philippines proxy IP rotation and endpoint reachability.`;
+
+  const kb = new InlineKeyboard()
+    .text('🔄 Re-test', 'btn_health').row()
+    .text('« Main Menu', 'cmd_main');
+
   await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
 });
 
