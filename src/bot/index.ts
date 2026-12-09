@@ -19,6 +19,7 @@ const ADMIN_IDS = (process.env.ADMIN_IDS || '1013442657')
   .filter((id) => !isNaN(id));
 
 const FREE_CLAIMS_LIMIT = parseInt(process.env.FREE_CLAIMS_LIMIT || '1', 10);
+const PRICE_NGN = parseInt(process.env.PRICE_NGN || '300', 10);
 const ADMIN_CONTACT = process.env.ADMIN_CONTACT || '@Beebot844';
 
 interface SessionData {
@@ -52,6 +53,12 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function isAdmin(telegramId: number): boolean {
   return ADMIN_IDS.includes(telegramId);
+}
+
+function hasBulkAccess(telegramId: number, username?: string): { allowed: boolean; user: any } {
+  const { user } = dbService.canUserClaim(telegramId, FREE_CLAIMS_LIMIT, username);
+  const allowed = isAdmin(telegramId) || Number(user?.is_paid ?? 0) === 1;
+  return { allowed, user };
 }
 
 function getMainKeyboard(telegramId: number) {
@@ -285,7 +292,7 @@ bot.callbackQuery('cmd_main', async (ctx) => {
   ).catch(() => {});
 });
 
-// Bulk Claim Entry
+// Bulk Claim Entry (Strictly Paid & Admin Only)
 bot.callbackQuery('btn_bulk', async (ctx) => {
   if (!ctx.from) return;
   const userId = ctx.from.id;
@@ -296,10 +303,11 @@ bot.callbackQuery('btn_bulk', async (ctx) => {
     return;
   }
 
-  const { allowed, user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, username);
-  if (!allowed && !isAdmin(userId)) {
-    await ctx.answerCallbackQuery({ text: 'Free claim limit reached!', show_alert: true });
-    await showPaywallScreen(ctx, user);
+  const { allowed, user } = hasBulkAccess(userId, username);
+  if (!allowed) {
+    ctx.session = {};
+    await ctx.answerCallbackQuery({ text: 'Bulk Claim is for paid users only!', show_alert: true });
+    await showPaywallScreen(ctx, user, true);
     return;
   }
 
@@ -321,6 +329,16 @@ bot.callbackQuery('btn_bulk', async (ctx) => {
 });
 
 bot.callbackQuery(/^bulk_f1_(.+)$/, async (ctx) => {
+  if (!ctx.from) return;
+  const { allowed, user } = hasBulkAccess(ctx.from.id, ctx.from.username);
+  if (!allowed) {
+    ctx.session = {};
+    await ctx.answerCallbackQuery({ text: 'Bulk Claim requires paid access!', show_alert: true });
+    await showPaywallScreen(ctx, user, true);
+    return;
+  }
+
+  await ctx.answerCallbackQuery().catch(() => {});
   const foodId = ctx.match![1];
   ctx.session.tempFood1 = foodId;
 
@@ -339,6 +357,16 @@ bot.callbackQuery(/^bulk_f1_(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^bulk_f2_(.+)$/, async (ctx) => {
+  if (!ctx.from) return;
+  const { allowed, user } = hasBulkAccess(ctx.from.id, ctx.from.username);
+  if (!allowed) {
+    ctx.session = {};
+    await ctx.answerCallbackQuery({ text: 'Bulk Claim requires paid access!', show_alert: true });
+    await showPaywallScreen(ctx, user, true);
+    return;
+  }
+
+  await ctx.answerCallbackQuery().catch(() => {});
   const foodId = ctx.match![1];
   ctx.session.tempFood2 = foodId;
 
@@ -357,6 +385,16 @@ bot.callbackQuery(/^bulk_f2_(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^bulk_f3_(.+)$/, async (ctx) => {
+  if (!ctx.from) return;
+  const { allowed, user } = hasBulkAccess(ctx.from.id, ctx.from.username);
+  if (!allowed) {
+    ctx.session = {};
+    await ctx.answerCallbackQuery({ text: 'Bulk Claim requires paid access!', show_alert: true });
+    await showPaywallScreen(ctx, user, true);
+    return;
+  }
+
+  await ctx.answerCallbackQuery().catch(() => {});
   const foodId = ctx.match![1];
   ctx.session.tempFood3 = foodId;
 
@@ -373,6 +411,16 @@ bot.callbackQuery(/^bulk_f3_(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^bulk_prof_(.+)$/, async (ctx) => {
+  if (!ctx.from) return;
+  const { allowed, user } = hasBulkAccess(ctx.from.id, ctx.from.username);
+  if (!allowed) {
+    ctx.session = {};
+    await ctx.answerCallbackQuery({ text: 'Bulk Claim requires paid access!', show_alert: true });
+    await showPaywallScreen(ctx, user, true);
+    return;
+  }
+
+  await ctx.answerCallbackQuery().catch(() => {});
   const roleId = ctx.match![1];
   ctx.session.tempProfile = roleId;
   ctx.session.step = 'bulk_pairs';
@@ -410,7 +458,7 @@ bot.callbackQuery('cmd_submit', async (ctx) => {
   const { allowed, user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, username);
   if (!allowed && !isAdmin(userId)) {
     await ctx.answerCallbackQuery({ text: 'Free claim limit reached!', show_alert: true });
-    await showPaywallScreen(ctx, user);
+    await showPaywallScreen(ctx, user, false);
     return;
   }
 
@@ -436,18 +484,22 @@ bot.callbackQuery('cmd_submit', async (ctx) => {
   ).catch(() => {});
 });
 
-async function showPaywallScreen(ctx: MyContext, user: any) {
+async function showPaywallScreen(ctx: MyContext, user: any, isBulk = false) {
   const userId = ctx.from?.id || user.telegram_id;
   const emailForPaystack = ctx.session.tempEmail || 'user@gotouchi.base';
-  
+
   // Try initialize paystack
   const paystackRes = await initializePaystackTransaction(emailForPaystack, userId);
   const checkoutUrl = paystackRes.authorization_url;
 
-  let text =
-    `🔒 *₦500 One-Time Unlock Required*\n\n` +
-    `You have used your ${FREE_CLAIMS_LIMIT} free trial claim(s).\n` +
-    `To unlock **Lifetime Unlimited Claims** across all Gotouchi drops and automated Base reward distributions, complete the secure ₦500 payment below:`;
+  let text = isBulk
+    ? `🔒 *₦${PRICE_NGN} One-Time Unlock Required*\n\n` +
+      `*📦 Bulk Claim (Up to 10)* is available exclusively for **Lifetime Unlimited** members.\n` +
+      `_(Free-trial users can still use their ${FREE_CLAIMS_LIMIT} free single claim via 🚀 Submit Claim.)_\n\n` +
+      `Complete the secure ₦${PRICE_NGN} payment below to unlock **Bulk Claim** & **Lifetime Unlimited Claims**:`
+    : `🔒 *₦${PRICE_NGN} One-Time Unlock Required*\n\n` +
+      `You have used your ${FREE_CLAIMS_LIMIT} free trial claim(s).\n` +
+      `To unlock **Lifetime Unlimited Claims** (including **Bulk Claim up to 10**) across all Gotouchi drops, complete the secure ₦${PRICE_NGN} payment below:`;
 
   if (paystackRes.error) {
     text += `\n\n⚠️ *Paystack Initialization Notice:* \`${paystackRes.error}\``;
@@ -455,7 +507,7 @@ async function showPaywallScreen(ctx: MyContext, user: any) {
 
   const kb = new InlineKeyboard();
   if (checkoutUrl) {
-    kb.url('💳 Pay ₦500 via Paystack', checkoutUrl).row();
+    kb.url(`💳 Pay ₦${PRICE_NGN} via Paystack`, checkoutUrl).row();
     if (paystackRes.reference) {
       kb.text('✅ I Have Paid (Verify)', `vpay_${paystackRes.reference}`).row();
     }
@@ -479,10 +531,9 @@ bot.callbackQuery(/^vpay_(.+)$/, async (ctx) => {
   if (verified.success) {
     dbService.markUserPaid(userId, ref);
     await ctx.answerCallbackQuery({ text: 'Payment verified successfully! Unlimited access unlocked.', show_alert: true });
-    const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, ctx.from.username);
     await ctx.editMessageText(
       `🌟 *Payment Successful!* 🌸\n\n` +
-      `Your ₦500 transaction has been verified. You now have **Lifetime Unlimited Access** to Gotouchi Claim Bot!\n\n` +
+      `Your ₦${PRICE_NGN} transaction has been verified. You now have **Lifetime Unlimited Access** (including **Bulk Claim up to 10**) to Gotouchi Claim Bot!\n\n` +
       `Click below to start submitting claims:`,
       { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) }
     ).catch(() => {});
@@ -513,6 +564,7 @@ bot.callbackQuery(/^sel_wallet_(\d+)$/, async (ctx) => {
 // Other bot callbacks & message handling
 bot.callbackQuery('cmd_wallets', async (ctx) => {
   if (!ctx.from) return;
+  await ctx.answerCallbackQuery().catch(() => {});
   const userId = ctx.from.id;
   const saved = dbService.getWallets(userId);
 
@@ -531,6 +583,7 @@ bot.callbackQuery('cmd_wallets', async (ctx) => {
 
 bot.callbackQuery('cmd_history', async (ctx) => {
   if (!ctx.from) return;
+  await ctx.answerCallbackQuery().catch(() => {});
   const userId = ctx.from.id;
   const claims = dbService.getClaims(userId, 10);
 
@@ -555,7 +608,7 @@ bot.callbackQuery('cmd_help', async (ctx) => {
   const text =
     `ℹ️ *Gotouchi Claim Bot - Help & FAQ*\n\n` +
     `1. *What is Gotouchi?* Automated regional telemetry and reward claim agent for Base ecosystem drops.\n` +
-    `2. *Free Trial:* Each user gets ${FREE_CLAIMS_LIMIT} free claim(s). Further claims require the ₦500 one-time unlock via Paystack.\n` +
+    `2. *Free Trial:* Each user gets ${FREE_CLAIMS_LIMIT} free single claim(s). Further claims and **Bulk Claim (Up to 10)** require the ₦${PRICE_NGN} one-time unlock via Paystack.\n` +
     `3. *Distribution Schedule:* Rewards are queued for automatic distribution every Friday (First payout: *Friday, December 11, 2026*).`;
 
   const kb = new InlineKeyboard()
@@ -623,6 +676,7 @@ async function proceedToFoodSelection(ctx: MyContext) {
 }
 
 bot.callbackQuery(/^food1_(.+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery().catch(() => {});
   const foodId = ctx.match![1];
   ctx.session.tempFood1 = foodId;
 
@@ -641,6 +695,7 @@ bot.callbackQuery(/^food1_(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^food2_(.+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery().catch(() => {});
   const foodId = ctx.match![1];
   ctx.session.tempFood2 = foodId;
 
@@ -659,6 +714,7 @@ bot.callbackQuery(/^food2_(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^food3_(.+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery().catch(() => {});
   const foodId = ctx.match![1];
   ctx.session.tempFood3 = foodId;
 
@@ -675,6 +731,7 @@ bot.callbackQuery(/^food3_(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^prof_(.+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery().catch(() => {});
   const profRole = ctx.match![1];
   ctx.session.tempProfile = profRole;
 
@@ -700,7 +757,7 @@ async function executeFinalClaim(ctx: MyContext) {
   const food1 = ctx.session.tempFood1 || 'hakata-ramen';
   const food2 = ctx.session.tempFood2 || 'gyutan';
   const food3 = ctx.session.tempFood3 || 'matcha-parfait';
-  const profile = ctx.session.tempProfile || 'researcher';
+  const profile = ctx.session.tempProfile || 'Student';
 
   const agentId = generateAgentId();
   ctx.session.claimAgentId = agentId;
@@ -714,7 +771,6 @@ async function executeFinalClaim(ctx: MyContext) {
     { parse_mode: 'Markdown' }
   ).catch(() => {});
 
-  const selectedFoods = [food1, food2, food3];
   const claimRes = await submitClaim(wallet, email);
 
   if (!isAdmin(userId)) {
@@ -816,6 +872,13 @@ bot.on('message:text', async (ctx: MyContext) => {
   }
 
   if (ctx.session.step === 'bulk_pairs') {
+    const { allowed: bulkAllowed, user: bulkUser } = hasBulkAccess(userId, ctx.from?.username);
+    if (!bulkAllowed) {
+      ctx.session = {};
+      await showPaywallScreen(ctx, bulkUser, true);
+      return;
+    }
+
     const rawLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
 
     if (rawLines.length === 0) {
@@ -934,13 +997,6 @@ bot.on('message:text', async (ctx: MyContext) => {
     });
 
     await Promise.all(workers);
-
-    const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, ctx.from?.username);
-    if (user.is_paid === 0 && !isAdmin(userId)) {
-      for (let i = 0; i < parsedEntries.length; i++) {
-        dbService.incrementFreeClaim(userId);
-      }
-    }
 
     const successCount = results.filter(r => r.success).length;
     const totalCount = results.length;
