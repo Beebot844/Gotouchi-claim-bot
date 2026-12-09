@@ -1,7 +1,7 @@
 import { Bot, Context, InlineKeyboard, session, SessionFlavor } from 'grammy';
 import dotenv from 'dotenv';
 import { dbService, SavedWallet } from '../db/database';
-import { submitClaimToGas, checkEndpointHealth, generateAgentId } from '../services/claimClient';
+import { submitClaimToGas, checkEndpointHealth, generateAgentId, selectRandomFood } from '../services/claimClient';
 
 dotenv.config();
 
@@ -15,6 +15,7 @@ interface SessionData {
   step?: 'awaiting_wallet' | 'awaiting_email' | 'awaiting_bulk' | 'awaiting_label_wallet' | 'awaiting_label_email';
   tempWallet?: string;
   tempEmail?: string;
+  tempFood?: string;
 }
 
 type MyContext = Context & SessionFlavor<SessionData>;
@@ -228,9 +229,10 @@ bot.on('message:text', async (ctx) => {
       return;
     }
     ctx.session.tempWallet = text;
+    ctx.session.tempFood = selectRandomFood();
     ctx.session.step = 'awaiting_email';
     const kb = new InlineKeyboard().text('« Cancel', 'btn_menu');
-    await ctx.reply(`✅ Wallet saved.\n\nNow enter your **sign-up email address**:`, { parse_mode: 'Markdown', reply_markup: kb });
+    await ctx.reply(`✅ Wallet saved.\n\n• *Step 1 Selected Food:* \`${ctx.session.tempFood}\`\n\nNow enter your **sign-up email address**:`, { parse_mode: 'Markdown', reply_markup: kb });
     return;
   }
 
@@ -241,11 +243,12 @@ bot.on('message:text', async (ctx) => {
     }
     const wallet = ctx.session.tempWallet!;
     const email = text;
+    const selectedFood = ctx.session.tempFood || selectRandomFood();
     ctx.session = {};
 
     const waitMsg = await ctx.reply(`🚀 Submitting claim to Google Apps Script...`, { parse_mode: 'Markdown' });
 
-    const result = await submitClaimToGas({ wallet, email });
+    const result = await submitClaimToGas({ wallet, email, selectedFood });
 
     dbService.logClaim({
       telegramId: ctx.from!.id,
@@ -257,31 +260,39 @@ bot.on('message:text', async (ctx) => {
       errorMessage: result.error
     });
 
+    // Store short mapping in memory or db if needed for quick save
+    const quickId = Math.random().toString(36).substring(2, 10);
+    // We can store temporary quick save map or use a simple regex / table
+    // For robust callback data under 64 bytes, let's use a short callback like `sw_${quickId}` and store wallet/email in a map or db table
+    dbService.saveTempQuickSave(quickId, wallet, email);
+
     const kb = new InlineKeyboard()
-      .text('💾 Save to My Wallets', `save_wallet_${wallet}_${email}`).row()
+      .text('💾 Save to My Wallets', `save_${quickId}`).row()
       .text('🏠 Main Menu', 'btn_menu');
 
-    if (result.success) {
-      await ctx.api.editMessageText(
-        ctx.chat.id,
-        waitMsg.message_id,
-        `✅ *Claim Submitted Successfully!*\n\n` +
+    const responseMsg = result.success
+      ? `✅ *Claim Submitted Successfully!*\n\n` +
+        `• *Selected Food:* \`${result.selectedFood}\`\n` +
         `• *Agent ID:* \`${result.agentId}\`\n` +
         `• *Wallet:* \`${wallet}\`\n` +
         `• *Email:* \`${email}\`\n` +
-        `• *Response:* \`${JSON.stringify(result.data)}\``,
-        { parse_mode: 'Markdown', reply_markup: kb }
-      );
-    } else {
+        `• *Response:* \`{"ok":true}\``
+      : `❌ *Claim Submission Failed*\n\n` +
+        `• *Selected Food:* \`${result.selectedFood}\`\n` +
+        `• *Agent ID:* \`${result.agentId}\`\n` +
+        `• *Error:* \`${result.error}\`\n` +
+        `• *Details:* \`${JSON.stringify(result.data || {})}\``;
+
+    try {
       await ctx.api.editMessageText(
         ctx.chat.id,
         waitMsg.message_id,
-        `❌ *Claim Submission Failed*\n\n` +
-        `• *Agent ID:* \`${result.agentId}\`\n` +
-        `• *Error:* \`${result.error}\`\n` +
-        `• *Details:* \`${JSON.stringify(result.data || {})}\``,
+        responseMsg,
         { parse_mode: 'Markdown', reply_markup: kb }
       );
+    } catch (err) {
+      console.error('Failed to edit message with markup, falling back to reply:', err);
+      await ctx.reply(responseMsg, { parse_mode: 'Markdown', reply_markup: kb });
     }
     return;
   }
@@ -377,13 +388,23 @@ bot.on('message:text', async (ctx) => {
 });
 
 // Quick Save Wallet callback
-bot.callbackQuery(/^save_wallet_(0x[0-9a-fA-F]{40})_(.+)$/, async (ctx) => {
-  const wallet = ctx.match[1];
-  const email = ctx.match[2];
-  dbService.addWallet(ctx.from!.id, wallet, email, 'Quick Saved');
+bot.callbackQuery(/^save_([a-z0-9]+)$/, async (ctx) => {
+  const quickId = ctx.match[1];
+  const saved = dbService.getTempQuickSave(quickId);
+  if (!saved) {
+    await ctx.answerCallbackQuery({ text: 'Session expired or invalid.' });
+    return;
+  }
+  dbService.addWallet(ctx.from!.id, saved.wallet, saved.email, 'Quick Saved');
   await ctx.answerCallbackQuery({ text: 'Wallet saved successfully!' });
   const kb = new InlineKeyboard().text('💾 View Saved Wallets', 'btn_wallets').text('🏠 Main Menu', 'btn_menu');
-  await ctx.editMessageText(`💾 Wallet and email saved to your profile!`, { parse_mode: 'Markdown', reply_markup: kb });
+  
+  const successText = `💾 Wallet and email saved to your profile!`;
+  try {
+    await ctx.editMessageText(successText, { parse_mode: 'Markdown', reply_markup: kb });
+  } catch (err) {
+    await ctx.reply(successText, { parse_mode: 'Markdown', reply_markup: kb });
+  }
 });
 
 bot.catch((err) => {

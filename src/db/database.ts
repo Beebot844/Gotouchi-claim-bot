@@ -28,6 +28,13 @@ db.exec(`
     error_message TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+
+  CREATE TABLE IF NOT EXISTS temp_quick_saves (
+    quick_id TEXT PRIMARY KEY,
+    wallet TEXT NOT NULL,
+    email TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  );
 `);
 
 export interface SavedWallet {
@@ -87,5 +94,16 @@ export const dbService = {
   getClaims(telegramId: number, limit: number = 10): ClaimRecord[] {
     const stmt = db.prepare('SELECT * FROM claims WHERE telegram_id = ? ORDER BY id DESC LIMIT ?');
     return stmt.all(telegramId, limit) as ClaimRecord[];
+  },
+
+  saveTempQuickSave(quickId: number | string, wallet: string, email: string): void {
+    const stmt = db.prepare('INSERT OR REPLACE INTO temp_quick_saves (quick_id, wallet, email) VALUES (?, ?, ?)');
+    stmt.run(String(quickId), wallet, email);
+  },
+
+  getTempQuickSave(quickId: string): { wallet: string; email: string } | null {
+    const stmt = db.prepare('SELECT wallet, email FROM temp_quick_saves WHERE quick_id = ?');
+    const row = stmt.get(quickId) as { wallet: string; email: string } | undefined;
+    return row || null;
   }
 };
