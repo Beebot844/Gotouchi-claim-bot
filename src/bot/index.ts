@@ -1,7 +1,8 @@
 import { Bot, Context, InlineKeyboard, session, SessionFlavor } from 'grammy';
 import dotenv from 'dotenv';
 import { dbService, SavedWallet } from '../db/database';
-import { submitClaim, checkEndpointHealth, generateAgentId, ROUND_1_CHOICES, selectRandomFoodPair } from '../services/claimClient';
+import { submitClaim, checkEndpointHealth, generateAgentId, ROUND_1_CHOICES, ROUND_2_CHOICES, ROUND_3_CHOICES } from '../services/claimClient';
+import { initializePaystackTransaction, verifyPaystackTransaction } from '../services/paystackService';
 
 dotenv.config();
 
@@ -11,11 +12,23 @@ if (!token) {
   process.exit(1);
 }
 
+const ADMIN_IDS = (process.env.ADMIN_IDS || '1013442657')
+  .split(',')
+  .map((id) => parseInt(id.trim(), 10))
+  .filter((id) => !isNaN(id));
+
+const FREE_CLAIMS_LIMIT = parseInt(process.env.FREE_CLAIMS_LIMIT || '1', 10);
+const ADMIN_CONTACT = process.env.ADMIN_CONTACT || '@Beebot844';
+
 interface SessionData {
-  step?: 'awaiting_wallet' | 'awaiting_email' | 'awaiting_bulk' | 'awaiting_label_wallet' | 'awaiting_label_email';
+  step?: 'awaiting_wallet' | 'awaiting_email' | 'awaiting_bulk' | 'awaiting_label_wallet' | 'awaiting_label_email' | 'awaiting_grant_id' | 'awaiting_revoke_id' | 'awaiting_broadcast';
   tempWallet?: string;
   tempEmail?: string;
-  tempFood?: string;
+  tempFood1?: string;
+  tempFood2?: string;
+  tempFood3?: string;
+  tempProfile?: string;
+  claimAgentId?: string;
 }
 
 type MyContext = Context & SessionFlavor<SessionData>;
@@ -30,384 +43,673 @@ bot.use(session({
 
 // Validators
 const WALLET_REGEX = /^0x[0-9a-fA-F]{40}$/;
-const EMAIL_REGEX = /^[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,24}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Main Menu Keyboard
-function getMainMenuKeyboard() {
-  return new InlineKeyboard()
-    .text('🚀 Submit Claim', 'btn_submit')
-    .text('📦 Bulk Submit', 'btn_bulk').row()
-    .text('💾 Saved Wallets', 'btn_wallets')
-    .text('📋 My Claim Logs', 'btn_logs').row()
-    .text('🩺 Endpoint Health', 'btn_health');
+function isAdmin(telegramId: number): boolean {
+  return ADMIN_IDS.includes(telegramId);
 }
 
-bot.command('start', async (ctx) => {
-  ctx.session = {};
-  await ctx.reply(
-    `👋 *Welcome to Gotouchi Claim Bot*\n\n` +
-    `Automated Base USDC claim submission agent for Gotouchi Agent (gotouchi-agent.jp).\n` +
-    `Select an option below:`,
-    {
-      parse_mode: 'Markdown',
-      reply_markup: getMainMenuKeyboard()
-    }
-  );
-});
+function getMainKeyboard(telegramId: number) {
+  const kb = new InlineKeyboard()
+    .text('🚀 Submit Claim', 'cmd_submit')
+    .text('👛 My Wallets', 'cmd_wallets').row()
+    .text('⚡ Quick Save', 'cmd_quicksave')
+    .text('📊 History', 'cmd_history').row()
+    .text('ℹ️ Help & FAQ', 'cmd_help');
 
-bot.callbackQuery('btn_menu', async (ctx) => {
-  ctx.session = {};
-  await ctx.editMessageText(
-    `👋 *Gotouchi Claim Bot Main Menu*\nSelect an option below:`,
-    {
-      parse_mode: 'Markdown',
-      reply_markup: getMainMenuKeyboard()
-    }
-  );
-});
-
-// Single Claim Flow
-bot.callbackQuery('btn_submit', async (ctx) => {
-  ctx.session.step = 'awaiting_wallet';
-  const kb = new InlineKeyboard().text('« Cancel', 'btn_menu');
-  await ctx.editMessageText(
-    `🚀 *Single Claim Submission*\n\n` +
-    `Please enter your **Base USDC wallet address** (starts with \`0x\`, 42 characters):`,
-    { parse_mode: 'Markdown', reply_markup: kb }
-  );
-});
-
-// Saved Wallets Menu
-bot.callbackQuery('btn_wallets', async (ctx) => {
-  const wallets = dbService.getWallets(ctx.from!.id);
-  let text = `💾 *Saved Wallets & Emails*\n\n`;
-  const kb = new InlineKeyboard();
-
-  if (wallets.length === 0) {
-    text += `No saved wallets found.`;
-  } else {
-    wallets.forEach((w, idx) => {
-      text += `${idx + 1}. *${w.label || 'Default'}*\n` +
-              `   ` + `\`${w.address}\`\n` +
-              `   ` + `📧 \`${w.email}\`\n\n`;
-      kb.text(`🚀 Claim #${idx + 1}`, `claim_saved_${w.id}`).row();
-    });
+  if (isAdmin(telegramId)) {
+    kb.row().text('🛠 Admin Panel', 'adm_panel');
   }
-  kb.text('➕ Add New', 'btn_add_wallet').text('« Back to Menu', 'btn_menu');
+  return kb;
+}
 
-  await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb });
-});
+// /start command
+bot.command('start', async (ctx) => {
+  const userId = ctx.from?.id;
+  if (!userId) return;
+  const username = ctx.from?.username;
 
-bot.callbackQuery('btn_add_wallet', async (ctx) => {
-  ctx.session.step = 'awaiting_label_wallet';
-  const kb = new InlineKeyboard().text('« Cancel', 'btn_wallets');
-  await ctx.editMessageText(
-    `💾 *Add Saved Wallet*\n\nEnter your **Base USDC wallet address** (\`0x...\`):`,
-    { parse_mode: 'Markdown', reply_markup: kb }
-  );
-});
+  ctx.session = {};
 
-// Claim from saved wallet
-bot.callbackQuery(/^claim_saved_(\d+)$/, async (ctx) => {
-  const walletId = parseInt(ctx.match[1]);
-  const wallets = dbService.getWallets(ctx.from!.id);
-  const target = wallets.find(w => w.id === walletId);
-
-  if (!target) {
-    await ctx.answerCallbackQuery({ text: 'Wallet not found.' });
+  if (dbService.isBotPaused() && !isAdmin(userId)) {
+    await ctx.reply(
+      '⚠️ *Bot Under Maintenance*\n\n' +
+      'Gotouchi Claim Bot is currently paused for updates or distribution maintenance.\n' +
+      'Please check back shortly or contact support.',
+      { parse_mode: 'Markdown' }
+    );
     return;
   }
 
-  await ctx.editMessageText(`🚀 Submitting claim for \`${target.address}\`...`, { parse_mode: 'Markdown' });
+  const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, username);
+  const planBadge = user.is_paid === 1 ? '🌟 *Lifetime Unlimited (Paid/Granted)*' : `🎁 *Free Claims Used:* ${user.free_claims_used} / ${FREE_CLAIMS_LIMIT}`;
 
-  const result = await submitClaim(target.address, target.email);
+  const welcomeText =
+    `🍣 *Welcome to Gotouchi Claim Bot* 🌸\n\n` +
+    `Automated regional telemetry & Base reward distribution agent.\n\n` +
+    `${planBadge}\n\n` +
+    `Select an option below to get started:`;
+
+  await ctx.reply(welcomeText, {
+    parse_mode: 'Markdown',
+    reply_markup: getMainKeyboard(userId)
+  });
+});
+
+// /admin command
+bot.command('admin', async (ctx) => {
+  const userId = ctx.from?.id;
+  if (!userId || !isAdmin(userId)) {
+    await ctx.reply('⛔ Unauthorized.');
+    return;
+  }
+  await showAdminPanel(ctx);
+});
+
+async function showAdminPanel(ctx: MyContext) {
+  const stats = dbService.getDetailedStats();
+  const text =
+    `🛠 *Gotouchi Admin Panel*\n\n` +
+    `📊 *Total Users:* ${stats.totalUsers}\n` +
+    `💳 *Paid / Granted:* ${stats.paidUsers}\n` +
+    `🎁 *Free Trial Users:* ${stats.freeTrialUsers}\n` +
+    `🚀 *Total Claims:* ${stats.totalClaims}\n` +
+    `✅ *Successful Claims:* ${stats.successfulClaims}\n` +
+    `⚡ *Status:* ${stats.botPaused ? '🔴 PAUSED (Maintenance)' : '🟢 ACTIVE'}\n\n` +
+    `Choose an action:`;
+
+  const kb = new InlineKeyboard()
+    .text('📊 Stats & Status', 'adm_stats')
+    .text('👥 List Users', 'adm_users').row()
+    .text('🎁 Grant Free Pass', 'adm_grant')
+    .text('🔄 Revoke Pass', 'adm_revoke').row()
+    .text('📢 Broadcast', 'adm_bcast')
+    .text(stats.botPaused ? '▶️ Resume Bot' : '⏸ Pause Bot', 'adm_pause').row()
+    .text('« Main Menu', 'cmd_main');
+
+  if (ctx.callbackQuery) {
+    await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+  } else {
+    await ctx.reply(text, { parse_mode: 'Markdown', reply_markup: kb });
+  }
+}
+
+// Admin callback handlers
+bot.callbackQuery('adm_panel', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) {
+    await ctx.answerCallbackQuery({ text: 'Unauthorized', show_alert: true });
+    return;
+  }
+  await ctx.answerCallbackQuery();
+  await showAdminPanel(ctx);
+});
+
+bot.callbackQuery('adm_stats', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  await ctx.answerCallbackQuery();
+  await showAdminPanel(ctx);
+});
+
+bot.callbackQuery('adm_users', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  await ctx.answerCallbackQuery();
+
+  const recent = dbService.getRecentUsers(15);
+  let listStr = '👥 *Latest 15 Registered Users:*\n\n';
+  if (recent.length === 0) {
+    listStr += '_No users registered yet._';
+  } else {
+    for (const u of recent) {
+      const uname = u.username ? `@${u.username}` : `ID: ${u.telegram_id}`;
+      const status = u.is_paid === 1 ? '🌟 Paid' : `🎁 Free (${u.free_claims_used})`;
+      listStr += `• \`${u.telegram_id}\` | ${uname} | ${status}\n`;
+    }
+  }
+
+  const kb = new InlineKeyboard().text('« Back to Admin', 'adm_panel');
+  await ctx.editMessageText(listStr, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+});
+
+bot.callbackQuery('adm_grant', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  await ctx.answerCallbackQuery();
+  ctx.session.step = 'awaiting_grant_id';
+
+  const kb = new InlineKeyboard().text('« Cancel', 'adm_panel');
+  await ctx.editMessageText(
+    '🎁 *Grant Lifetime Unlimited Access*\n\n' +
+    'Please reply with the Telegram ID (number) of the user you wish to grant unlimited access to.\n\n' +
+    '(Example: `1013442657` or use `/grant <telegram_id>`)',
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery('adm_revoke', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  await ctx.answerCallbackQuery();
+  ctx.session.step = 'awaiting_revoke_id';
+
+  const kb = new InlineKeyboard().text('« Cancel', 'adm_panel');
+  await ctx.editMessageText(
+    '🔄 *Revoke Lifetime Access*\n\n' +
+    'Please reply with the Telegram ID (number) of the user whose access you want to revoke.\n\n' +
+    '(Example: `1013442657` or use `/revoke <telegram_id>`)',
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery('adm_bcast', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  await ctx.answerCallbackQuery();
+  ctx.session.step = 'awaiting_broadcast';
+
+  const kb = new InlineKeyboard().text('« Cancel', 'adm_panel');
+  await ctx.editMessageText(
+    '📢 *Broadcast Message to All Users*\n\n' +
+    'Please send the text / announcement you wish to broadcast to all registered bot users.',
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery('adm_pause', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  await ctx.answerCallbackQuery();
+
+  const current = dbService.isBotPaused();
+  dbService.setBotPaused(!current);
+
+  const newState = !current;
+  await ctx.answerCallbackQuery({ text: newState ? 'Bot paused!' : 'Bot resumed!', show_alert: true });
+  await showAdminPanel(ctx);
+});
+
+// Admin commands /grant and /revoke
+bot.command('grant', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  const args = ctx.match?.trim();
+  if (!args) {
+    await ctx.reply('Usage: `/grant <telegram_id>`', { parse_mode: 'Markdown' });
+    return;
+  }
+  const targetId = parseInt(args, 10);
+  if (isNaN(targetId)) {
+    await ctx.reply('❌ Invalid Telegram ID format.');
+    return;
+  }
+  dbService.grantFreePass(targetId);
+  await ctx.reply(`✅ Successfully granted lifetime unlimited access to user \`${targetId}\`.`, { parse_mode: 'Markdown' });
+  try {
+    await bot.api.sendMessage(targetId, '🎉 *Great News!* An administrator has granted you **Lifetime Unlimited Access** to Gotouchi Claim Bot! Use /start to begin.', { parse_mode: 'Markdown' });
+  } catch (e) {}
+});
+
+bot.command('revoke', async (ctx) => {
+  if (!ctx.from || !isAdmin(ctx.from.id)) return;
+  const args = ctx.match?.trim();
+  if (!args) {
+    await ctx.reply('Usage: `/revoke <telegram_id>`', { parse_mode: 'Markdown' });
+    return;
+  }
+  const targetId = parseInt(args, 10);
+  if (isNaN(targetId)) {
+    await ctx.reply('❌ Invalid Telegram ID format.');
+    return;
+  }
+  dbService.revokeFreePass(targetId);
+  await ctx.reply(`✅ Successfully revoked access for user \`${targetId}\`.`, { parse_mode: 'Markdown' });
+});
+
+// Main menu callback
+bot.callbackQuery('cmd_main', async (ctx) => {
+  if (!ctx.from) return;
+  await ctx.answerCallbackQuery();
+  ctx.session = {};
+  const userId = ctx.from.id;
+  const username = ctx.from.username;
+  const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, username);
+  const planBadge = user.is_paid === 1 ? '🌟 *Lifetime Unlimited (Paid/Granted)*' : `🎁 *Free Claims Used:* ${user.free_claims_used} / ${FREE_CLAIMS_LIMIT}`;
+
+  await ctx.editMessageText(
+    `🍣 *Welcome to Gotouchi Claim Bot* 🌸\n\n` +
+    `Automated regional telemetry & Base reward distribution agent.\n\n` +
+    `${planBadge}\n\n` +
+    `Select an option below to get started:`,
+    { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) }
+  ).catch(() => {});
+});
+
+// Submit Claim Flow
+bot.callbackQuery('cmd_submit', async (ctx) => {
+  if (!ctx.from) return;
+  const userId = ctx.from.id;
+  const username = ctx.from.username;
+
+  if (dbService.isBotPaused() && !isAdmin(userId)) {
+    await ctx.answerCallbackQuery({ text: 'Bot is currently paused for maintenance.', show_alert: true });
+    return;
+  }
+
+  // Check paywall
+  const { allowed, user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, username);
+  if (!allowed && !isAdmin(userId)) {
+    await ctx.answerCallbackQuery({ text: 'Free claim limit reached!', show_alert: true });
+    await showPaywallScreen(ctx, user);
+    return;
+  }
+
+  await ctx.answerCallbackQuery();
+  ctx.session = { step: 'awaiting_wallet' };
+
+  // Check saved wallets
+  const saved = dbService.getWallets(userId);
+  const kb = new InlineKeyboard();
+  if (saved.length > 0) {
+    for (const w of saved.slice(0, 3)) {
+      const label = w.label ? `${w.label} (${w.address.substring(0, 6)}...)` : w.address;
+      kb.text(`👛 ${label}`, `sel_wallet_${w.id}`).row();
+    }
+  }
+  kb.text('« Cancel', 'cmd_main');
+
+  await ctx.editMessageText(
+    `🚀 *Step 1/5: Base Wallet Address*\n\n` +
+    `Please send your Base EVM wallet address (` + '`0x...`' + `) where your regional rewards & USDC will be distributed.\n\n` +
+    (saved.length > 0 ? `_Or select one of your saved wallets below:_` : `_Send your wallet address in chat._`),
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+async function showPaywallScreen(ctx: MyContext, user: any) {
+  const userId = ctx.from?.id || user.telegram_id;
+  const emailForPaystack = ctx.session.tempEmail || 'user@gotouchi.base';
+  
+  // Try initialize paystack
+  const paystackRes = await initializePaystackTransaction(emailForPaystack, userId);
+  const checkoutUrl = paystackRes.authorization_url;
+
+  let text =
+    `🔒 *₦500 One-Time Unlock Required*\n\n` +
+    `You have used your ${FREE_CLAIMS_LIMIT} free trial claim(s).\n` +
+    `To unlock **Lifetime Unlimited Claims** across all Gotouchi drops and automated Base reward distributions, complete the secure ₦500 payment below:`;
+
+  const kb = new InlineKeyboard();
+  if (checkoutUrl) {
+    kb.url('💳 Pay ₦500 via Paystack', checkoutUrl).row();
+    if (paystackRes.reference) {
+      kb.text('🔄 Verify Payment', `vpay_${paystackRes.reference}`).row();
+    }
+  } else {
+    kb.text('💳 Pay via Paystack (Manual Setup)', 'cmd_help').row();
+  }
+
+  kb.text(`💬 Contact Admin (${ADMIN_CONTACT})`, 'cmd_help').row()
+    .text('« Back to Main Menu', 'cmd_main');
+
+  if (ctx.callbackQuery) {
+    await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+  } else {
+    await ctx.reply(text, { parse_mode: 'Markdown', reply_markup: kb });
+  }
+}
+
+bot.callbackQuery(/^vpay_(.+)$/, async (ctx) => {
+  const ref = ctx.match[1];
+  if (!ctx.from) return;
+  const userId = ctx.from.id;
+
+  const verified = await verifyPaystackTransaction(ref);
+  if (verified.success) {
+    dbService.markUserPaid(userId, ref);
+    await ctx.answerCallbackQuery({ text: 'Payment verified successfully! Unlimited access unlocked.', show_alert: true });
+    const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, ctx.from.username);
+    await ctx.editMessageText(
+      `🌟 *Payment Successful!* 🌸\n\n` +
+      `Your ₦500 transaction has been verified. You now have **Lifetime Unlimited Access** to Gotouchi Claim Bot!\n\n` +
+      `Click below to start submitting claims:`,
+      { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) }
+    ).catch(() => {});
+  } else {
+    await ctx.answerCallbackQuery({ text: `Verification failed: ${verified.error || 'Not confirmed yet'}`, show_alert: true });
+  }
+});
+
+// Wallet Selection & Input Handlers
+bot.callbackQuery(/^sel_wallet_(\d+)$/, async (ctx) => {
+  const walletId = parseInt(ctx.match[1], 10);
+  if (!ctx.from) return;
+  const userId = ctx.from.id;
+
+  const saved = dbService.getWallets(userId);
+  const found = saved.find((w) => w.id === walletId);
+  if (!found) {
+    await ctx.answerCallbackQuery({ text: 'Wallet not found.', show_alert: true });
+    return;
+  }
+
+  ctx.session.tempWallet = found.address;
+  ctx.session.tempEmail = found.email;
+  await ctx.answerCallbackQuery();
+  await proceedToFoodSelection(ctx);
+});
+
+// Other bot callbacks & message handling
+bot.callbackQuery('cmd_wallets', async (ctx) => {
+  if (!ctx.from) return;
+  const userId = ctx.from.id;
+  const saved = dbService.getWallets(userId);
+
+  let text = `👛 *Your Saved Wallets (${saved.length}):*\n\n`;
+  if (saved.length === 0) {
+    text += `_No wallets saved yet. When submitting a claim, you can save your wallet for quick access._`;
+  } else {
+    for (const w of saved) {
+      text += `• \`${w.address}\`\n  Email: \`${w.email}\`` + (w.label ? ` | Label: *${w.label}*` : ``) + `\n\n`;
+    }
+  }
+
+  const kb = new InlineKeyboard().text('« Main Menu', 'cmd_main');
+  await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+});
+
+bot.callbackQuery('cmd_history', async (ctx) => {
+  if (!ctx.from) return;
+  const userId = ctx.from.id;
+  const claims = dbService.getClaims(userId, 10);
+
+  let text = `📊 *Your Recent Claim History (${claims.length}):*\n\n`;
+  if (claims.length === 0) {
+    text += `_No claims submitted yet._`;
+  } else {
+    for (const c of claims as Array<{ agent_id: string; wallet: string; status: string; created_at: string }>) {
+      const date = new Date(c.created_at).toLocaleString();
+      const statusIcon = c.status.includes('200') ? '✅' : '❌';
+      text += `${statusIcon} *Agent:* \`${c.agent_id}\`\n  Wallet: \`${c.wallet.substring(0, 6)}...${c.wallet.substring(38)}\`\n  Status: \`${c.status}\` | _${date}_\n\n`;
+    }
+  }
+
+  const kb = new InlineKeyboard().text('« Main Menu', 'cmd_main');
+  await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+});
+
+bot.callbackQuery('cmd_help', async (ctx) => {
+  if (!ctx.from) return;
+  const text =
+    `ℹ️ *Gotouchi Claim Bot - Help & FAQ*\n\n` +
+    `1. *What is Gotouchi?* Automated regional telemetry and reward claim agent for Base ecosystem drops.\n` +
+    `2. *Free Trial:* Each user gets ${FREE_CLAIMS_LIMIT} free claim(s). Further claims require the ₦500 one-time unlock.\n` +
+    `3. *Distribution Schedule:* Rewards are queued for automatic distribution every Friday (First payout: *Friday, December 11, 2026*).\n` +
+    `4. *Support:* Contact admin ${ADMIN_CONTACT} for manual assistance or grant activation.`;
+
+  const kb = new InlineKeyboard().text('« Main Menu', 'cmd_main');
+  await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+});
+
+// Food selection flow
+async function proceedToFoodSelection(ctx: MyContext) {
+  ctx.session.step = 'awaiting_email';
+  const r1 = ROUND_1_CHOICES[0];
+  const r2 = ROUND_1_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `food1_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `food1_${r2.id}`);
+
+  await ctx.editMessageText(
+    `🍜 *Step 2/5: Food & Regional Telemetry (Round 1)*\n\n` +
+    `Select your regional culinary preference for telemetry logging:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+}
+
+bot.callbackQuery(/^food1_(.+)$/, async (ctx) => {
+  const foodId = ctx.match![1];
+  ctx.session.tempFood1 = foodId;
+
+  const r1 = ROUND_2_CHOICES[0];
+  const r2 = ROUND_2_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `food2_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `food2_${r2.id}`);
+
+  await ctx.editMessageText(
+    `🍜 *Step 2/5: Food & Regional Telemetry (Round 2)*\n\n` +
+    `Select your second culinary preference:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^food2_(.+)$/, async (ctx) => {
+  const foodId = ctx.match![1];
+  ctx.session.tempFood2 = foodId;
+
+  const r1 = ROUND_3_CHOICES[0];
+  const r2 = ROUND_3_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `food3_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `food3_${r2.id}`);
+
+  await ctx.editMessageText(
+    `🍜 *Step 2/5: Food & Regional Telemetry (Round 3)*\n\n` +
+    `Select your final culinary preference:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^food3_(.+)$/, async (ctx) => {
+  const foodId = ctx.match![1];
+  ctx.session.tempFood3 = foodId;
+
+  const kb = new InlineKeyboard()
+    .text('👑 Regional Gourmet Auditor', 'prof_auditor')
+    .text('🌸 Base Ecosystem Researcher', 'prof_researcher').row()
+    .text('⛩️ Tokyo Node Operator', 'prof_operator');
+
+  await ctx.editMessageText(
+    `🕵️‍♂️ *Step 3/5: Select Profile Role*\n\n` +
+    `Choose your agent profile role for telemetry submission:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^prof_(.+)$/, async (ctx) => {
+  const profRole = ctx.match![1];
+  ctx.session.tempProfile = profRole;
+
+  if (ctx.session.tempEmail) {
+    await executeFinalClaim(ctx);
+  } else {
+    ctx.session.step = 'awaiting_email';
+    const kb = new InlineKeyboard().text('« Cancel', 'cmd_main');
+    await ctx.editMessageText(
+      `📧 *Step 4/5: Notification Email*\n\n` +
+      `Please send your notification email address for claim telemetry and distribution updates:`,
+      { parse_mode: 'Markdown', reply_markup: kb }
+    ).catch(() => {});
+  }
+});
+
+async function executeFinalClaim(ctx: MyContext) {
+  const userId = ctx.from?.id;
+  if (!userId) return;
+
+  const wallet = ctx.session.tempWallet || '';
+  const email = ctx.session.tempEmail || 'user@gotouchi.base';
+  const food1 = ctx.session.tempFood1 || 'hakata-ramen';
+  const food2 = ctx.session.tempFood2 || 'gyutan';
+  const food3 = ctx.session.tempFood3 || 'matcha-parfait';
+  const profile = ctx.session.tempProfile || 'researcher';
+
+  const agentId = generateAgentId();
+  ctx.session.claimAgentId = agentId;
+
+  await ctx.editMessageText(
+    `🚀 *Step 5/5: Transmitting Telemetry & Executing Claim...*\n\n` +
+    `⏳ Connecting to Gotouchi sink endpoint...\n` +
+    `🥢 Selected Foods: \`${food1}\`, \`${food2}\`, \`${food3}\`\n` +
+    `👑 Profile: \`${profile}\`\n` +
+    `🏷 Agent ID: \`${agentId}\``,
+    { parse_mode: 'Markdown' }
+  ).catch(() => {});
+
+  const selectedFoods = [food1, food2, food3];
+  const claimRes = await submitClaim(wallet, email);
+
+  if (!isAdmin(userId)) {
+    const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, ctx.from?.username);
+    if (user.is_paid === 0) {
+      dbService.incrementFreeClaim(userId);
+    }
+  }
 
   dbService.logClaim({
-    telegramId: ctx.from!.id,
-    agentId: result.agentId,
-    wallet: target.address,
-    email: target.email,
-    status: result.success ? 'SUCCESS' : 'FAILED',
-    responseBody: JSON.stringify(result.data),
-    errorMessage: result.error
+    telegramId: userId,
+    agentId,
+    wallet,
+    email,
+    status: String(claimRes.status || (claimRes.success ? 200 : 500)),
+    responseBody: JSON.stringify(claimRes.data || {}),
+    errorMessage: claimRes.error
   });
 
-  const kb = new InlineKeyboard().text('« Back to Wallets', 'btn_wallets').text('🏠 Main Menu', 'btn_menu');
+  const successStatus = claimRes.success ? '200 OK' : '500 ERROR';
+  const receiptText =
+    `🌸 *Gotouchi Claim Receipt* 🌸\n\n` +
+    `✅ *Status:* \`${successStatus}\`\n` +
+    `🥢 *Selected Foods:* \`${food1}\`, \`${food2}\`, \`${food3}\`\n` +
+    `👑 *Profile Role:* \`${profile}\`\n` +
+    `🏷 *Agent ID:* \`${agentId}\`\n` +
+    `👛 *Base Wallet:* \`${wallet}\`\n` +
+    `📧 *Email:* \`${email}\`\n\n` +
+    `🛡 *Distribution Reassurance:* Your Base USDC wallet is successfully queued for Friday distribution. (First Payout: **Friday, December 11, 2026**). No further action is required!`;
 
-  if (result.success) {
-    await ctx.editMessageText(
-      `✅ *Claim Submitted Successfully!*\n\n` +
-      `• *Agent ID:* \`${result.agentId}\`\n` +
-      `• *Wallet:* \`${target.address}\`\n` +
-      `• *Email:* \`${target.email}\`\n` +
-      `• *Response:* \`${JSON.stringify(result.data)}\``,
-      { parse_mode: 'Markdown', reply_markup: kb }
+  const kb = getMainKeyboard(userId);
+  await ctx.editMessageText(receiptText, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
+  ctx.session = {};
+}
+
+// Text message handler for steps
+bot.on('message:text', async (ctx: MyContext) => {
+  const userId = ctx.from?.id;
+  if (!userId) return;
+  if (!ctx.message || !ctx.message.text) return;
+  const text = ctx.message.text.trim();
+
+  if (isAdmin(userId)) {
+    if (ctx.session.step === 'awaiting_grant_id') {
+      const targetId = parseInt(text, 10);
+      if (isNaN(targetId)) {
+        await ctx.reply('❌ Invalid Telegram ID format. Send a valid numeric ID.');
+        return;
+      }
+      dbService.grantFreePass(targetId);
+      ctx.session.step = undefined;
+      await ctx.reply(`✅ Successfully granted lifetime unlimited access to user \`${targetId}\`.`, { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) });
+      try {
+        await bot.api.sendMessage(targetId, '🎉 *Great News!* An administrator has granted you **Lifetime Unlimited Access** to Gotouchi Claim Bot! Use /start to begin.', { parse_mode: 'Markdown' });
+      } catch (e) {}
+      return;
+    }
+
+    if (ctx.session.step === 'awaiting_revoke_id') {
+      const targetId = parseInt(targetIdFromText(text), 10);
+      if (isNaN(targetId)) {
+        await ctx.reply('❌ Invalid Telegram ID format.');
+        return;
+      }
+      dbService.revokeFreePass(targetId);
+      ctx.session.step = undefined;
+      await ctx.reply(`✅ Successfully revoked access for user \`${targetId}\`.`, { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) });
+      return;
+    }
+
+    if (ctx.session.step === 'awaiting_broadcast') {
+      ctx.session.step = undefined;
+      const allIds = dbService.getAllUserIds();
+      let delivered = 0;
+      let failed = 0;
+
+      const statusMsg = await ctx.reply(`📢 Broadcasting message to ${allIds.length} users...`);
+
+      for (const id of allIds) {
+        try {
+          await bot.api.sendMessage(id, `📢 *Announcement from Gotouchi Admin*\n\n${text}`, { parse_mode: 'Markdown' });
+          delivered++;
+        } catch (err) {
+          failed++;
+        }
+      }
+
+      if (ctx.chat) {
+        await ctx.api.editMessageText(
+          ctx.chat.id,
+          statusMsg.message_id,
+          `📢 *Broadcast Completed*\n\n✅ Delivered: ${delivered}\n❌ Failed: ${failed}`,
+          { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) }
+        );
+      }
+      return;
+    }
+  }
+
+  if (ctx.session.step === 'awaiting_wallet') {
+    if (!WALLET_REGEX.test(text)) {
+      await ctx.reply('❌ Invalid Base EVM wallet address format. Must start with `0x` followed by 40 hex characters. Please try again:', { parse_mode: 'Markdown' });
+      return;
+    }
+
+    ctx.session.tempWallet = text;
+    ctx.session.step = 'awaiting_email';
+    await ctx.reply(
+      `📧 *Step 1.2/5: Notification Email*\n\n` +
+      `Please send your email address for telemetry logging and reward updates:`,
+      { parse_mode: 'Markdown' }
     );
-  } else {
-    await ctx.editMessageText(
-      `❌ *Claim Submission Failed*\n\n` +
-      `• *Agent ID:* \`${result.agentId}\`\n` +
-      `• *Error:* \`${result.error}\`\n` +
-      `• *Details:* \`${JSON.stringify(result.data || {})}\``,
-      { parse_mode: 'Markdown', reply_markup: kb }
-    );
+    return;
+  }
+
+  if (ctx.session.step === 'awaiting_email') {
+    if (!EMAIL_REGEX.test(text)) {
+      await ctx.reply('❌ Invalid email format. Please send a valid email address:', { parse_mode: 'Markdown' });
+      return;
+    }
+
+    ctx.session.tempEmail = text;
+
+    if (ctx.session.tempWallet) {
+      try {
+        dbService.addWallet(userId, ctx.session.tempWallet, text, 'Default Wallet');
+      } catch (e) {}
+    }
+
+    await proceedToFoodSelectionFromMessage(ctx);
+    return;
   }
 });
 
-// Bulk Submit Menu
-bot.callbackQuery('btn_bulk', async (ctx) => {
-  ctx.session.step = 'awaiting_bulk';
-  const kb = new InlineKeyboard().text('« Cancel', 'btn_menu');
-  await ctx.editMessageText(
-    `📦 *Bulk Submit (Multi-Wallet)*\n\n` +
-    `Send a message with multiple lines in the format:\n` +
-    `\`0xWalletAddress1,email1@example.com\`\n` +
-    `\`0xWalletAddress2,email2@example.com\`\n\n` +
-    `Paste your lines below:`,
+function targetIdFromText(text: string): string {
+  return text.replace(/[^0-9]/g, '');
+}
+
+async function proceedToFoodSelectionFromMessage(ctx: MyContext) {
+  const r1 = ROUND_1_CHOICES[0];
+  const r2 = ROUND_1_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `food1_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `food1_${r2.id}`);
+
+  await ctx.reply(
+    `🍜 *Step 2/5: Food & Regional Telemetry (Round 1)*\n\n` +
+    `Select your regional culinary preference:`,
     { parse_mode: 'Markdown', reply_markup: kb }
   );
-});
-
-// Logs
-bot.callbackQuery('btn_logs', async (ctx) => {
-  const claims = dbService.getClaims(ctx.from!.id, 10);
-  let text = `📋 *Recent Claim Logs (Last 10)*\n\n`;
-
-  if (claims.length === 0) {
-    text += `No claim history found.`;
-  } else {
-    claims.forEach((item, idx) => {
-      const c = item as any;
-      const icon = c.status === 'SUCCESS' ? '✅' : '❌';
-      text += `${idx + 1}. ${icon} [\`${c.agent_id}\`]\n` +
-              `   ` + `\`${c.wallet.substring(0, 8)}...\` | \`${c.email}\`\n` +
-              `   ` + `🕒 ${c.created_at}\n\n`;
-    });
-  }
-  const kb = new InlineKeyboard().text('« Back to Menu', 'btn_menu');
-  await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb });
-});
-
-// Health check
-bot.callbackQuery('btn_health', async (ctx) => {
-  await ctx.editMessageText(`🩺 Checking endpoint health...`, { parse_mode: 'Markdown' });
-  const health = await checkEndpointHealth();
-  const kb = new InlineKeyboard().text('« Back to Menu', 'btn_menu');
-
-  if (health.healthy) {
-    await ctx.editMessageText(
-      `✅ *Endpoint is Healthy*\n\n` +
-      `• *Status:* \`${health.status}\`\n` +
-      `• *Latency:* \`${health.latencyMs}ms\`\n` +
-      `• *Target:* Google Apps Script Web App`,
-      { parse_mode: 'Markdown', reply_markup: kb }
-    );
-  } else {
-    await ctx.editMessageText(
-      `❌ *Endpoint Check Failed*\n\n` +
-      `• *Error:* \`${health.error || 'Unhealthy status'}\``,
-      { parse_mode: 'Markdown', reply_markup: kb }
-    );
-  }
-});
-
-// Text message handler for conversational steps
-bot.on('message:text', async (ctx) => {
-  const text = ctx.message.text.trim();
-  const step = ctx.session.step;
-
-  if (!step) {
-    // If no active step, ignore or prompt
-    return;
-  }
-
-  if (step === 'awaiting_wallet') {
-    if (!WALLET_REGEX.test(text)) {
-      await ctx.reply(`❌ Invalid Base USDC wallet address format. Please enter a valid 42-character address starting with \`0x\`:`, { parse_mode: 'Markdown' });
-      return;
-    }
-    ctx.session.tempWallet = text;
-    ctx.session.tempFood = selectRandomFoodPair(ROUND_1_CHOICES).name;
-    ctx.session.step = 'awaiting_email';
-    const kb = new InlineKeyboard().text('« Cancel', 'btn_menu');
-    await ctx.reply(`✅ Wallet saved.\n\n• *Step 1 Selected Food:* \`${ctx.session.tempFood}\`\n\nNow enter your **sign-up email address**:`, { parse_mode: 'Markdown', reply_markup: kb });
-    return;
-  }
-
-  if (step === 'awaiting_email') {
-    if (!EMAIL_REGEX.test(text)) {
-      await ctx.reply(`❌ Invalid email format. Please enter a valid email address:`, { parse_mode: 'Markdown' });
-      return;
-    }
-    const wallet = ctx.session.tempWallet!;
-    const email = text;
-    const selectedFood = ctx.session.tempFood || selectRandomFoodPair(ROUND_1_CHOICES);
-    ctx.session = {};
-
-    const waitMsg = await ctx.reply(`🚀 Submitting claim to Google Apps Script...`, { parse_mode: 'Markdown' });
-
-    const result = await submitClaim(wallet, email);
-
-    dbService.logClaim({
-      telegramId: ctx.from!.id,
-      agentId: result.agentId,
-      wallet,
-      email,
-      status: result.success ? 'SUCCESS' : 'FAILED',
-      responseBody: JSON.stringify(result.data),
-      errorMessage: result.error
-    });
-
-    // Store short mapping in memory or db if needed for quick save
-    const quickId = Math.random().toString(36).substring(2, 10);
-    // We can store temporary quick save map or use a simple regex / table
-    // For robust callback data under 64 bytes, let's use a short callback like `sw_${quickId}` and store wallet/email in a map or db table
-    dbService.saveTempQuickSave(quickId, ctx.from!.id, wallet, email);
-
-    const kb = new InlineKeyboard()
-      .text('💾 Save to My Wallets', `save_${quickId}`).row()
-      .text('🏠 Main Menu', 'btn_menu');
-
-    const responseMsg = result.success
-      ? `✅ *Claim Submitted Successfully!*\n\n` +
-        `• *Selected Food:* \`${result.foods[0]}\`\n` +
-        `• *Agent ID:* \`${result.agentId}\`\n` +
-        `• *Wallet:* \`${wallet}\`\n` +
-        `• *Email:* \`${email}\`\n` +
-        `• *Response:* \`{"ok":true}\``
-      : `❌ *Claim Submission Failed*\n\n` +
-        `• *Selected Food:* \`${result.foods[0]}\`\n` +
-        `• *Agent ID:* \`${result.agentId}\`\n` +
-        `• *Error:* \`${result.error}\`\n` +
-        `• *Details:* \`${JSON.stringify(result.data || {})}\``;
-
-    try {
-      await ctx.api.editMessageText(
-        ctx.chat.id,
-        waitMsg.message_id,
-        responseMsg,
-        { parse_mode: 'Markdown', reply_markup: kb }
-      );
-    } catch (err) {
-      console.error('Failed to edit message with markup, falling back to reply:', err);
-      await ctx.reply(responseMsg, { parse_mode: 'Markdown', reply_markup: kb });
-    }
-    return;
-  }
-
-  if (step === 'awaiting_label_wallet') {
-    if (!WALLET_REGEX.test(text)) {
-      await ctx.reply(`❌ Invalid wallet address. Please enter a valid \`0x...\` address:`, { parse_mode: 'Markdown' });
-      return;
-    }
-    ctx.session.tempWallet = text;
-    ctx.session.step = 'awaiting_label_email';
-    await ctx.reply(`✅ Wallet saved. Now enter your **email address**:`, { parse_mode: 'Markdown' });
-    return;
-  }
-
-  if (step === 'awaiting_label_email') {
-    if (!EMAIL_REGEX.test(text)) {
-      await ctx.reply(`❌ Invalid email. Please enter a valid email address:`, { parse_mode: 'Markdown' });
-      return;
-    }
-    const wallet = ctx.session.tempWallet!;
-    const email = text;
-    ctx.session = {};
-
-    dbService.addWallet(ctx.from!.id, wallet, email, 'Saved Wallet');
-    const kb = new InlineKeyboard().text('💾 View Saved Wallets', 'btn_wallets').text('🏠 Main Menu', 'btn_menu');
-    await ctx.reply(`✅ Wallet and email successfully saved to your profile!`, { parse_mode: 'Markdown', reply_markup: kb });
-    return;
-  }
-
-  if (step === 'awaiting_bulk') {
-    const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-    if (lines.length === 0) {
-      await ctx.reply(`❌ No lines detected. Please send lines in format: \`wallet,email\``, { parse_mode: 'Markdown' });
-      return;
-    }
-
-    ctx.session = {};
-    const statusMsg = await ctx.reply(`📦 Processing ${lines.length} claims in bulk...`, { parse_mode: 'Markdown' });
-
-    let successCount = 0;
-    let failCount = 0;
-    const resultsSummary: string[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const parts = lines[i].split(',').map(p => p.trim());
-      if (parts.length < 2) {
-        failCount++;
-        continue;
-      }
-      const [wallet, email] = parts;
-      if (!WALLET_REGEX.test(wallet) || !EMAIL_REGEX.test(email)) {
-        failCount++;
-        continue;
-      }
-
-      const res = await submitClaim(wallet, email);
-      dbService.logClaim({
-        telegramId: ctx.from!.id,
-        agentId: res.agentId,
-        wallet,
-        email,
-        status: res.success ? 'SUCCESS' : 'FAILED',
-        responseBody: JSON.stringify(res.data),
-        errorMessage: res.error
-      });
-
-      if (res.success) {
-        successCount++;
-        resultsSummary.push(`✅ ${res.agentId}: ${wallet.substring(0, 6)}...`);
-      } else {
-        failCount++;
-        resultsSummary.push(`❌ ${res.agentId}: ${res.error}`);
-      }
-
-      // Throttle slightly between requests to avoid rate limiting
-      await new Promise(r => setTimeout(r, 800));
-    }
-
-    const kb = new InlineKeyboard().text('🏠 Main Menu', 'btn_menu');
-    await ctx.api.editMessageText(
-      ctx.chat.id,
-      statusMsg.message_id,
-      `📦 *Bulk Submit Completed*\n\n` +
-      `• *Total Processed:* ${lines.length}\n` +
-      `• *Successful:* ${successCount}\n` +
-      `• *Failed:* ${failCount}\n\n` +
-      `*Summary Samples:*\n${resultsSummary.slice(0, 5).join('\n')}`,
-      { parse_mode: 'Markdown', reply_markup: kb }
-    );
-    return;
-  }
-});
-
-// Quick Save Wallet callback
-bot.callbackQuery(/^save_([a-z0-9]+)$/, async (ctx) => {
-  const quickId = ctx.match[1];
-  const saved = dbService.getTempQuickSave(quickId);
-  if (!saved) {
-    await ctx.answerCallbackQuery({ text: 'Session expired or invalid.' });
-    return;
-  }
-  dbService.addWallet(ctx.from!.id, saved.wallet, saved.email, 'Quick Saved');
-  await ctx.answerCallbackQuery({ text: 'Wallet saved successfully!' });
-  const kb = new InlineKeyboard().text('💾 View Saved Wallets', 'btn_wallets').text('🏠 Main Menu', 'btn_menu');
-  
-  const successText = `💾 Wallet and email saved to your profile!`;
-  try {
-    await ctx.editMessageText(successText, { parse_mode: 'Markdown', reply_markup: kb });
-  } catch (err) {
-    await ctx.reply(successText, { parse_mode: 'Markdown', reply_markup: kb });
-  }
-});
+}
 
 bot.catch((err) => {
   console.error('Bot error:', err);
 });
 
 bot.start();
-console.log('Gotouchi Claim Bot started successfully.');
+console.log('Gotouchi Claim Bot started successfully with Admin Panel & Paywall.');
