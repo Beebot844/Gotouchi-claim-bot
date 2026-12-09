@@ -29,12 +29,54 @@ db.exec(`
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS users (
+    telegram_id INTEGER PRIMARY KEY,
+    is_paid INTEGER DEFAULT 0,
+    free_claims_used INTEGER DEFAULT 0,
+    paystack_ref TEXT,
+    paid_at TEXT
+  );
+
   CREATE TABLE IF NOT EXISTS temp_quick_saves (
     quick_id TEXT PRIMARY KEY,
+    telegram_id INTEGER NOT NULL,
     wallet TEXT NOT NULL,
     email TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
   );
+`);
+
+const stmtAddWallet = db.prepare(`
+  INSERT INTO wallets (telegram_id, address, email, label) VALUES (?, ?, ?, ?)
+`);
+const stmtGetWallets = db.prepare(`SELECT * FROM wallets WHERE telegram_id = ? ORDER BY created_at DESC`);
+const stmtDeleteWallet = db.prepare(`DELETE FROM wallets WHERE id = ? AND telegram_id = ?`);
+const stmtLogClaim = db.prepare(`
+  INSERT INTO claims (telegram_id, agent_id, wallet, email, status, response_body, error_message)
+  VALUES (?, ?, ?, ?, ?, ?, ?)
+`);
+const stmtGetClaims = db.prepare(`SELECT * FROM claims WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 20`);
+const stmtSaveTempQuick = db.prepare(`
+  INSERT OR REPLACE INTO temp_quick_saves (quick_id, telegram_id, wallet, email) VALUES (?, ?, ?, ?)
+`);
+const stmtGetTempQuick = db.prepare(`SELECT telegram_id, wallet, email FROM temp_quick_saves WHERE quick_id = ?`);
+const stmtDeleteTempQuick = db.prepare(`DELETE FROM temp_quick_saves WHERE quick_id = ?`);
+const stmtCleanupTempQuick = db.prepare(`DELETE FROM temp_quick_saves WHERE created_at < datetime('now', '-1 hour')`);
+
+const stmtGetOrCreateUser = db.prepare(`
+  INSERT INTO users (telegram_id, is_paid, free_claims_used)
+  VALUES (?, 0, 0)
+  ON CONFLICT(telegram_id) DO NOTHING
+`);
+const stmtGetUser = db.prepare(`SELECT * FROM users WHERE telegram_id = ?`);
+const stmtIncrementFreeClaim = db.prepare(`
+  UPDATE users SET free_claims_used = free_claims_used + 1 WHERE telegram_id = ?
+`);
+const stmtMarkUserPaid = db.prepare(`
+  UPDATE users SET is_paid = 1, paystack_ref = ?, paid_at = datetime('now') WHERE telegram_id = ?
+`);
+const stmtSetPaystackRef = db.prepare(`
+  UPDATE users SET paystack_ref = ? WHERE telegram_id = ?
 `);
 
 export interface SavedWallet {
@@ -42,68 +84,93 @@ export interface SavedWallet {
   telegram_id: number;
   address: string;
   email: string;
-  label: string;
+  label: string | null;
   created_at: string;
 }
 
-export interface ClaimRecord {
-  id: number;
+export interface UserRecord {
   telegram_id: number;
-  agent_id: string;
-  wallet: string;
-  email: string;
-  status: string;
-  response_body?: string;
-  error_message?: string;
-  created_at: string;
+  is_paid: number;
+  free_claims_used: number;
+  paystack_ref: string | null;
+  paid_at: string | null;
 }
 
 export const dbService = {
-  addWallet(telegramId: number, address: string, email: string, label: string = 'Default'): void {
-    const stmt = db.prepare('INSERT INTO wallets (telegram_id, address, email, label) VALUES (?, ?, ?, ?)');
-    stmt.run(telegramId, address, email, label);
+  addWallet(telegramId: number, address: string, email: string, label?: string): void {
+    stmtAddWallet.run(telegramId, address, email, label || null);
   },
 
   getWallets(telegramId: number): SavedWallet[] {
-    const stmt = db.prepare('SELECT * FROM wallets WHERE telegram_id = ? ORDER BY id DESC');
-    return stmt.all(telegramId) as SavedWallet[];
+    return stmtGetWallets.all(telegramId) as SavedWallet[];
   },
 
-  deleteWallet(id: number, telegramId: number): boolean {
-    const stmt = db.prepare('DELETE FROM wallets WHERE id = ? AND telegram_id = ?');
-    const res = stmt.run(id, telegramId);
-    return res.changes > 0;
+  deleteWallet(id: number, telegramId: number): void {
+    stmtDeleteWallet.run(id, telegramId);
   },
 
-  logClaim(record: { telegramId: number; agentId: string; wallet: string; email: string; status: string; responseBody?: string; errorMessage?: string }): void {
-    const stmt = db.prepare(`
-      INSERT INTO claims (telegram_id, agent_id, wallet, email, status, response_body, error_message)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    stmt.run(
-      record.telegramId,
-      record.agentId,
-      record.wallet,
-      record.email,
-      record.status,
-      record.responseBody || null,
-      record.errorMessage || null
+  logClaim(data: {
+    telegramId: number;
+    agentId: string;
+    wallet: string;
+    email: string;
+    status: string;
+    responseBody?: string;
+    errorMessage?: string;
+  }): void {
+    stmtLogClaim.run(
+      data.telegramId,
+      data.agentId,
+      data.wallet,
+      data.email,
+      data.status,
+      data.responseBody || null,
+      data.errorMessage || null
     );
   },
 
-  getClaims(telegramId: number, limit: number = 10): ClaimRecord[] {
-    const stmt = db.prepare('SELECT * FROM claims WHERE telegram_id = ? ORDER BY id DESC LIMIT ?');
-    return stmt.all(telegramId, limit) as ClaimRecord[];
+  getClaims(telegramId: number, limit = 10) {
+    return stmtGetClaims.all(telegramId, limit);
   },
 
-  saveTempQuickSave(quickId: number | string, wallet: string, email: string): void {
-    const stmt = db.prepare('INSERT OR REPLACE INTO temp_quick_saves (quick_id, wallet, email) VALUES (?, ?, ?)');
-    stmt.run(String(quickId), wallet, email);
+  saveTempQuickSave(quickId: string, telegramId: number, wallet: string, email: string): void {
+    stmtSaveTempQuick.run(quickId, telegramId, wallet, email);
   },
 
-  getTempQuickSave(quickId: string): { wallet: string; email: string } | null {
-    const stmt = db.prepare('SELECT wallet, email FROM temp_quick_saves WHERE quick_id = ?');
-    const row = stmt.get(quickId) as { wallet: string; email: string } | undefined;
-    return row || null;
+  getTempQuickSave(quickId: string): { telegram_id: number; wallet: string; email: string } | null {
+    return stmtGetTempQuick.get(quickId) as { telegram_id: number; wallet: string; email: string } | null;
+  },
+
+  deleteTempQuickSave(quickId: string): void {
+    stmtDeleteTempQuick.run(quickId);
+  },
+
+  cleanupTempQuickSaves(): void {
+    stmtCleanupTempQuick.run();
+  },
+
+  getOrCreateUser(telegramId: number): UserRecord {
+    stmtGetOrCreateUser.run(telegramId);
+    return stmtGetUser.get(telegramId) as UserRecord;
+  },
+
+  canUserClaim(telegramId: number, freeLimit: number): { allowed: boolean; user: UserRecord } {
+    const user = this.getOrCreateUser(telegramId);
+    const allowed = user.is_paid === 1 || user.free_claims_used < freeLimit;
+    return { allowed, user };
+  },
+
+  incrementFreeClaim(telegramId: number): void {
+    stmtIncrementFreeClaim.run(telegramId);
+  },
+
+  markUserPaid(telegramId: number, ref: string): void {
+    stmtMarkUserPaid.run(ref, telegramId);
+  },
+
+  setPaystackRef(telegramId: number, ref: string): void {
+    stmtSetPaystackRef.run(ref, telegramId);
   }
 };
+
+dbService.cleanupTempQuickSaves();

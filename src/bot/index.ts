@@ -1,7 +1,7 @@
 import { Bot, Context, InlineKeyboard, session, SessionFlavor } from 'grammy';
 import dotenv from 'dotenv';
 import { dbService, SavedWallet } from '../db/database';
-import { submitClaimToGas, checkEndpointHealth, generateAgentId, selectRandomFood } from '../services/claimClient';
+import { submitClaim, checkEndpointHealth, generateAgentId, ROUND_1_CHOICES, selectRandomFoodPair } from '../services/claimClient';
 
 dotenv.config();
 
@@ -120,10 +120,7 @@ bot.callbackQuery(/^claim_saved_(\d+)$/, async (ctx) => {
 
   await ctx.editMessageText(`🚀 Submitting claim for \`${target.address}\`...`, { parse_mode: 'Markdown' });
 
-  const result = await submitClaimToGas({
-    wallet: target.address,
-    email: target.email
-  });
+  const result = await submitClaim(target.address, target.email);
 
   dbService.logClaim({
     telegramId: ctx.from!.id,
@@ -179,7 +176,8 @@ bot.callbackQuery('btn_logs', async (ctx) => {
   if (claims.length === 0) {
     text += `No claim history found.`;
   } else {
-    claims.forEach((c, idx) => {
+    claims.forEach((item, idx) => {
+      const c = item as any;
       const icon = c.status === 'SUCCESS' ? '✅' : '❌';
       text += `${idx + 1}. ${icon} [\`${c.agent_id}\`]\n` +
               `   ` + `\`${c.wallet.substring(0, 8)}...\` | \`${c.email}\`\n` +
@@ -229,7 +227,7 @@ bot.on('message:text', async (ctx) => {
       return;
     }
     ctx.session.tempWallet = text;
-    ctx.session.tempFood = selectRandomFood();
+    ctx.session.tempFood = selectRandomFoodPair(ROUND_1_CHOICES).name;
     ctx.session.step = 'awaiting_email';
     const kb = new InlineKeyboard().text('« Cancel', 'btn_menu');
     await ctx.reply(`✅ Wallet saved.\n\n• *Step 1 Selected Food:* \`${ctx.session.tempFood}\`\n\nNow enter your **sign-up email address**:`, { parse_mode: 'Markdown', reply_markup: kb });
@@ -243,12 +241,12 @@ bot.on('message:text', async (ctx) => {
     }
     const wallet = ctx.session.tempWallet!;
     const email = text;
-    const selectedFood = ctx.session.tempFood || selectRandomFood();
+    const selectedFood = ctx.session.tempFood || selectRandomFoodPair(ROUND_1_CHOICES);
     ctx.session = {};
 
     const waitMsg = await ctx.reply(`🚀 Submitting claim to Google Apps Script...`, { parse_mode: 'Markdown' });
 
-    const result = await submitClaimToGas({ wallet, email, selectedFood });
+    const result = await submitClaim(wallet, email);
 
     dbService.logClaim({
       telegramId: ctx.from!.id,
@@ -264,7 +262,7 @@ bot.on('message:text', async (ctx) => {
     const quickId = Math.random().toString(36).substring(2, 10);
     // We can store temporary quick save map or use a simple regex / table
     // For robust callback data under 64 bytes, let's use a short callback like `sw_${quickId}` and store wallet/email in a map or db table
-    dbService.saveTempQuickSave(quickId, wallet, email);
+    dbService.saveTempQuickSave(quickId, ctx.from!.id, wallet, email);
 
     const kb = new InlineKeyboard()
       .text('💾 Save to My Wallets', `save_${quickId}`).row()
@@ -272,13 +270,13 @@ bot.on('message:text', async (ctx) => {
 
     const responseMsg = result.success
       ? `✅ *Claim Submitted Successfully!*\n\n` +
-        `• *Selected Food:* \`${result.selectedFood}\`\n` +
+        `• *Selected Food:* \`${result.foods[0]}\`\n` +
         `• *Agent ID:* \`${result.agentId}\`\n` +
         `• *Wallet:* \`${wallet}\`\n` +
         `• *Email:* \`${email}\`\n` +
         `• *Response:* \`{"ok":true}\``
       : `❌ *Claim Submission Failed*\n\n` +
-        `• *Selected Food:* \`${result.selectedFood}\`\n` +
+        `• *Selected Food:* \`${result.foods[0]}\`\n` +
         `• *Agent ID:* \`${result.agentId}\`\n` +
         `• *Error:* \`${result.error}\`\n` +
         `• *Details:* \`${JSON.stringify(result.data || {})}\``;
@@ -349,7 +347,7 @@ bot.on('message:text', async (ctx) => {
         continue;
       }
 
-      const res = await submitClaimToGas({ wallet, email });
+      const res = await submitClaim(wallet, email);
       dbService.logClaim({
         telegramId: ctx.from!.id,
         agentId: res.agentId,

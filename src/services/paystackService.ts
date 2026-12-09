@@ -1,0 +1,75 @@
+import { fetch } from 'undici';
+
+const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || '';
+const PRICE_NGN = parseInt(process.env.PRICE_NGN || '500', 10);
+
+export async function initializePaystackTransaction(email: string, telegramId: number): Promise<{ authorization_url?: string; reference?: string; error?: string }> {
+  if (!PAYSTACK_SECRET_KEY) {
+    return { error: 'PAYSTACK_SECRET_KEY is not configured in environment variables.' };
+  }
+
+  const amountKobo = PRICE_NGN * 100;
+  const reference = `gotouchi_${telegramId}_${Date.now()}`;
+
+  try {
+    const res = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${PAYSTACK_SECRET_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        email,
+        amount: amountKobo,
+        reference,
+        callback_url: 'https://t.me/' + (process.env.BOT_USERNAME || 'GotouchiClaimBot'),
+        metadata: {
+          telegram_id: telegramId,
+          custom_fields: [
+            { display_name: 'Telegram ID', variable_name: 'telegram_id', value: telegramId }
+          ]
+        }
+      })
+    });
+
+    const data = (await res.json()) as any;
+    if (data.status && data.data && data.data.authorization_url) {
+      return {
+        authorization_url: data.data.authorization_url,
+        reference
+      };
+    } else {
+      return { error: data.message || 'Failed to initialize Paystack transaction' };
+    }
+  } catch (err: any) {
+    return { error: err.message || 'Network error initializing Paystack' };
+  }
+}
+
+export async function verifyPaystackTransaction(reference: string): Promise<{ success: boolean; email?: string; amount?: number; error?: string }> {
+  if (!PAYSTACK_SECRET_KEY) {
+    return { success: false, error: 'PAYSTACK_SECRET_KEY is not configured.' };
+  }
+
+  try {
+    const res = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${PAYSTACK_SECRET_KEY}`
+      }
+    });
+
+    const data = (await res.json()) as any;
+    if (data.status && data.data && data.data.status === 'success') {
+      return {
+        success: true,
+        email: data.data.customer?.email,
+        amount: data.data.amount / 100
+      };
+    } else {
+      return { success: false, error: data.message || 'Transaction not successful or not found' };
+    }
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Network error verifying Paystack transaction' };
+  }
+}
