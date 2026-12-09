@@ -332,18 +332,19 @@ async function showPaywallScreen(ctx: MyContext, user: any) {
     `You have used your ${FREE_CLAIMS_LIMIT} free trial claim(s).\n` +
     `To unlock **Lifetime Unlimited Claims** across all Gotouchi drops and automated Base reward distributions, complete the secure ₦500 payment below:`;
 
+  if (paystackRes.error) {
+    text += `\n\n⚠️ *Paystack Initialization Notice:* \`${paystackRes.error}\``;
+  }
+
   const kb = new InlineKeyboard();
   if (checkoutUrl) {
     kb.url('💳 Pay ₦500 via Paystack', checkoutUrl).row();
     if (paystackRes.reference) {
-      kb.text('🔄 Verify Payment', `vpay_${paystackRes.reference}`).row();
+      kb.text('✅ I Have Paid (Verify)', `vpay_${paystackRes.reference}`).row();
     }
-  } else {
-    kb.text('💳 Pay via Paystack (Manual Setup)', 'cmd_help').row();
   }
 
-  kb.text(`💬 Contact Admin (${ADMIN_CONTACT})`, 'cmd_help').row()
-    .text('« Back to Main Menu', 'cmd_main');
+  kb.text('« Back to Main Menu', 'cmd_main');
 
   if (ctx.callbackQuery) {
     await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
@@ -433,12 +434,12 @@ bot.callbackQuery('cmd_history', async (ctx) => {
 
 bot.callbackQuery('cmd_help', async (ctx) => {
   if (!ctx.from) return;
+  await ctx.answerCallbackQuery();
   const text =
     `ℹ️ *Gotouchi Claim Bot - Help & FAQ*\n\n` +
     `1. *What is Gotouchi?* Automated regional telemetry and reward claim agent for Base ecosystem drops.\n` +
-    `2. *Free Trial:* Each user gets ${FREE_CLAIMS_LIMIT} free claim(s). Further claims require the ₦500 one-time unlock.\n` +
-    `3. *Distribution Schedule:* Rewards are queued for automatic distribution every Friday (First payout: *Friday, December 11, 2026*).\n` +
-    `4. *Support:* Contact admin ${ADMIN_CONTACT} for manual assistance or grant activation.`;
+    `2. *Free Trial:* Each user gets ${FREE_CLAIMS_LIMIT} free claim(s). Further claims require the ₦500 one-time unlock via Paystack.\n` +
+    `3. *Distribution Schedule:* Rewards are queued for automatic distribution every Friday (First payout: *Friday, December 11, 2026*).`;
 
   const kb = new InlineKeyboard().text('« Main Menu', 'cmd_main');
   await ctx.editMessageText(text, { parse_mode: 'Markdown', reply_markup: kb }).catch(() => {});
