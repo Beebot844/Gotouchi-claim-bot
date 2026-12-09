@@ -59,9 +59,9 @@ export const ROUND_3_CHOICES = [
 ];
 
 export const PROFILES = [
-  { id: 'auditor', name: 'Regional Gourmet Auditor' },
-  { id: 'researcher', name: 'Base Ecosystem Researcher' },
-  { id: 'operator', name: 'Tokyo Node Operator' }
+  { id: 'Student', name: 'Student' },
+  { id: 'Working', name: 'Working' },
+  { id: 'Something else', name: 'Something else' }
 ];
 
 function selectRandomFoodPair(choices: Array<{ id: string; name: string; place: string; note: string }>) {
@@ -151,6 +151,16 @@ export async function submitClaim(wallet: string, email: string): Promise<ClaimR
       const data = (await res.json().catch(() => ({}))) as any;
       const success = res.ok && data?.ok === true;
 
+      console.log(JSON.stringify({
+        event: 'CLAIM_SUBMISSION',
+        agentId,
+        foods,
+        profile: profile.name,
+        status: res.status,
+        success,
+        response: data
+      }));
+
       return {
         success,
         agentId,
@@ -178,6 +188,16 @@ export async function submitClaim(wallet: string, email: string): Promise<ClaimR
       });
       const data = (await res.json().catch(() => ({}))) as any;
       const success = res.ok && data?.ok === true;
+
+      console.log(JSON.stringify({
+        event: 'CLAIM_SUBMISSION_FALLBACK',
+        agentId,
+        foods,
+        profile: profile.name,
+        status: res.status,
+        success,
+        response: data
+      }));
 
       return {
         success,

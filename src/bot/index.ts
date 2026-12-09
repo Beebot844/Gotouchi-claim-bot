@@ -552,13 +552,13 @@ bot.callbackQuery(/^food3_(.+)$/, async (ctx) => {
   ctx.session.tempFood3 = foodId;
 
   const kb = new InlineKeyboard()
-    .text('👑 Regional Gourmet Auditor', 'prof_auditor')
-    .text('🌸 Base Ecosystem Researcher', 'prof_researcher').row()
-    .text('⛩️ Tokyo Node Operator', 'prof_operator');
+    .text('🎓 Student', 'prof_Student')
+    .text('💼 Working', 'prof_Working').row()
+    .text('✨ Something else', 'prof_Something else');
 
   await ctx.editMessageText(
-    `🕵️‍♂️ *Step 3/5: Select Profile Role*\n\n` +
-    `Choose your agent profile role for telemetry submission:`,
+    `🕵️‍♂️ *Step 3/5: Which fits you?*\n\n` +
+    `Choose your profile option:`,
     { parse_mode: 'Markdown', reply_markup: kb }
   ).catch(() => {});
 });
