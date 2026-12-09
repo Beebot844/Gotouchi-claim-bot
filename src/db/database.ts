@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
 
-const DB_PATH = process.env.DB_PATH || './data/gotouchi.db';
+const DB_PATH = process.env.DB_PATH || (fs.existsSync('/data') ? '/data/gotouchi.db' : './data/gotouchi.db');
 fs.mkdirSync(path.dirname(path.resolve(DB_PATH)), { recursive: true });
 
 const db = new Database(DB_PATH);
@@ -74,7 +74,7 @@ const stmtLogClaim = db.prepare(`
   INSERT INTO claims (telegram_id, agent_id, wallet, email, status, response_body, error_message)
   VALUES (?, ?, ?, ?, ?, ?, ?)
 `);
-const stmtGetClaims = db.prepare(`SELECT * FROM claims WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 20`);
+const stmtGetClaims = db.prepare(`SELECT * FROM claims WHERE telegram_id = ? ORDER BY created_at DESC LIMIT ?`);
 const stmtSaveTempQuick = db.prepare(`
   INSERT OR REPLACE INTO temp_quick_saves (quick_id, telegram_id, wallet, email) VALUES (?, ?, ?, ?)
 `);
