@@ -22,7 +22,7 @@ const FREE_CLAIMS_LIMIT = parseInt(process.env.FREE_CLAIMS_LIMIT || '1', 10);
 const ADMIN_CONTACT = process.env.ADMIN_CONTACT || '@Beebot844';
 
 interface SessionData {
-  step?: 'awaiting_wallet' | 'awaiting_email' | 'awaiting_bulk' | 'awaiting_label_wallet' | 'awaiting_label_email' | 'awaiting_grant_id' | 'awaiting_revoke_id' | 'awaiting_broadcast';
+  step?: 'awaiting_wallet' | 'awaiting_email' | 'awaiting_bulk' | 'bulk_pairs' | 'awaiting_label_wallet' | 'awaiting_label_email' | 'awaiting_grant_id' | 'awaiting_revoke_id' | 'awaiting_broadcast';
   tempWallet?: string;
   tempEmail?: string;
   tempFood1?: string;
@@ -57,10 +57,11 @@ function isAdmin(telegramId: number): boolean {
 function getMainKeyboard(telegramId: number) {
   const kb = new InlineKeyboard()
     .text('🚀 Submit Claim', 'cmd_submit')
-    .text('👛 My Wallets', 'cmd_wallets').row()
-    .text('⚡ Quick Save', 'cmd_quicksave')
-    .text('📊 History', 'cmd_history').row()
-    .text('ℹ️ Help & FAQ', 'cmd_help')
+    .text('📦 Bulk Claim (Up to 10)', 'btn_bulk').row()
+    .text('👛 My Wallets', 'cmd_wallets')
+    .text('⚡ Quick Save', 'cmd_quicksave').row()
+    .text('📊 History', 'cmd_history')
+    .text('ℹ️ Help & FAQ', 'cmd_help').row()
     .text('🩺 Endpoint Health', 'btn_health');
 
   if (isAdmin(telegramId)) {
@@ -281,6 +282,116 @@ bot.callbackQuery('cmd_main', async (ctx) => {
     `${planBadge}\n\n` +
     `Select an option below to get started:`,
     { parse_mode: 'Markdown', reply_markup: getMainKeyboard(userId) }
+  ).catch(() => {});
+});
+
+// Bulk Claim Entry
+bot.callbackQuery('btn_bulk', async (ctx) => {
+  if (!ctx.from) return;
+  const userId = ctx.from.id;
+  const username = ctx.from.username;
+
+  if (dbService.isBotPaused() && !isAdmin(userId)) {
+    await ctx.answerCallbackQuery({ text: 'Bot is currently paused for maintenance.', show_alert: true });
+    return;
+  }
+
+  const { allowed, user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, username);
+  if (!allowed && !isAdmin(userId)) {
+    await ctx.answerCallbackQuery({ text: 'Free claim limit reached!', show_alert: true });
+    await showPaywallScreen(ctx, user);
+    return;
+  }
+
+  await ctx.answerCallbackQuery();
+  ctx.session = {};
+
+  const r1 = ROUND_1_CHOICES[0];
+  const r2 = ROUND_1_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `bulk_f1_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `bulk_f1_${r2.id}`);
+
+  await ctx.editMessageText(
+    `📦 *Bulk Claim (Up to 10): Step 1/4*\n\n` +
+    `Select your first culinary preference for this bulk batch:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^bulk_f1_(.+)$/, async (ctx) => {
+  const foodId = ctx.match![1];
+  ctx.session.tempFood1 = foodId;
+
+  const r1 = ROUND_2_CHOICES[0];
+  const r2 = ROUND_2_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `bulk_f2_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `bulk_f2_${r2.id}`);
+
+  await ctx.editMessageText(
+    `📦 *Bulk Claim (Up to 10): Step 2/4*\n\n` +
+    `Select your second culinary preference:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^bulk_f2_(.+)$/, async (ctx) => {
+  const foodId = ctx.match![1];
+  ctx.session.tempFood2 = foodId;
+
+  const r1 = ROUND_3_CHOICES[0];
+  const r2 = ROUND_3_CHOICES[1];
+
+  const kb = new InlineKeyboard()
+    .text(`🥢 ${r1.name} (${r1.place})`, `bulk_f3_${r1.id}`)
+    .text(`🥢 ${r2.name} (${r2.place})`, `bulk_f3_${r2.id}`);
+
+  await ctx.editMessageText(
+    `📦 *Bulk Claim (Up to 10): Step 3/4*\n\n` +
+    `Select your final culinary preference:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^bulk_f3_(.+)$/, async (ctx) => {
+  const foodId = ctx.match![1];
+  ctx.session.tempFood3 = foodId;
+
+  const kb = new InlineKeyboard()
+    .text('🎓 Student', 'bulk_prof_Student')
+    .text('💼 Working', 'bulk_prof_Working').row()
+    .text('✨ Something else', 'bulk_prof_Something else');
+
+  await ctx.editMessageText(
+    `📦 *Bulk Claim (Up to 10): Step 4/4*\n\n` +
+    `Choose your profile option for this batch:`,
+    { parse_mode: 'Markdown', reply_markup: kb }
+  ).catch(() => {});
+});
+
+bot.callbackQuery(/^bulk_prof_(.+)$/, async (ctx) => {
+  const roleId = ctx.match![1];
+  ctx.session.tempProfile = roleId;
+  ctx.session.step = 'bulk_pairs';
+
+  const kb = new InlineKeyboard().text('« Cancel', 'cmd_main');
+
+  const food1Obj = ROUND_1_CHOICES.find(f => f.id === ctx.session.tempFood1) || ROUND_1_CHOICES[0];
+  const food2Obj = ROUND_2_CHOICES.find(f => f.id === ctx.session.tempFood2) || ROUND_2_CHOICES[0];
+  const food3Obj = ROUND_3_CHOICES.find(f => f.id === ctx.session.tempFood3) || ROUND_3_CHOICES[0];
+
+  await ctx.editMessageText(
+    `📦 *Bulk Claim: Final Step*\n\n` +
+    `🍜 *Foods:* \`${food1Obj.name}\`, \`${food2Obj.name}\`, \`${food3Obj.name}\`\n` +
+    `👑 *Profile:* \`${roleId}\`\n\n` +
+    `Please send **1 to 10 lines** in a single message. Each line must contain one Base wallet (` + '`0x...`' + `) and one email address separated by comma or space.\n\n` +
+    `_Example format:_\n` +
+    `\`0x1234567890abcdef1234567890abcdef12345678, user1@gmail.com\`\n` +
+    `\`0xabcdef1234567890abcdef1234567890abcdef12, user2@gmail.com\``,
+    { parse_mode: 'Markdown', reply_markup: kb }
   ).catch(() => {});
 });
 
@@ -702,6 +813,160 @@ bot.on('message:text', async (ctx: MyContext) => {
       }
       return;
     }
+  }
+
+  if (ctx.session.step === 'bulk_pairs') {
+    const rawLines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+    if (rawLines.length === 0) {
+      await ctx.reply('❌ No entries detected. Please send 1 to 10 lines containing wallet and email separated by comma or space:', { parse_mode: 'Markdown' });
+      return;
+    }
+
+    if (rawLines.length > 10) {
+      await ctx.reply(`❌ Too many entries (${rawLines.length}). Please send at most 10 lines at a time:`, { parse_mode: 'Markdown' });
+      return;
+    }
+
+    const parsedEntries: Array<{ wallet: string; email: string }> = [];
+    const seenWallets = new Set<string>();
+    const seenEmails = new Set<string>();
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const parts = line.split(/[\s,]+/).filter(Boolean);
+      if (parts.length < 2) {
+        await ctx.reply(`❌ Line ${i + 1} format error: \`${line}\`\nEach line must contain a wallet and email separated by comma or space. Please re-send the batch:`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      const wallet = parts[0];
+      const email = parts[parts.length - 1];
+
+      if (!WALLET_REGEX.test(wallet)) {
+        await ctx.reply(`❌ Line ${i + 1} invalid Base EVM wallet: \`${wallet}\`. Must start with \`0x\` followed by 40 hex characters. Please re-send the batch:`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (!EMAIL_REGEX.test(email)) {
+        await ctx.reply(`❌ Line ${i + 1} invalid email: \`${email}\`. Please re-send the batch:`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      const lowerWallet = wallet.toLowerCase();
+      const lowerEmail = email.toLowerCase();
+
+      if (seenWallets.has(lowerWallet)) {
+        await ctx.reply(`❌ Line ${i + 1} duplicate wallet address: \`${wallet}\`. Please re-send the batch:`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      if (seenEmails.has(lowerEmail)) {
+        await ctx.reply(`❌ Line ${i + 1} duplicate email: \`${email}\`. Please re-send the batch:`, { parse_mode: 'Markdown' });
+        return;
+      }
+
+      seenWallets.add(lowerWallet);
+      seenEmails.add(lowerEmail);
+      parsedEntries.push({ wallet, email });
+    }
+
+    ctx.session.step = undefined;
+
+    const progressMsg = await ctx.reply(
+      `⏳ *Processing ${parsedEntries.length} bulk claims via Philippines residential proxies...*\n` +
+      `_Executing with concurrency limit of 3 workers._`,
+      { parse_mode: 'Markdown' }
+    );
+
+    const food1Id = ctx.session.tempFood1 || ROUND_1_CHOICES[0].id;
+    const food2Id = ctx.session.tempFood2 || ROUND_2_CHOICES[0].id;
+    const food3Id = ctx.session.tempFood3 || ROUND_3_CHOICES[0].id;
+    const profileRole = ctx.session.tempProfile || 'Student';
+
+    const food1Obj = ROUND_1_CHOICES.find(f => f.id === food1Id) || ROUND_1_CHOICES[0];
+    const food2Obj = ROUND_2_CHOICES.find(f => f.id === food2Id) || ROUND_2_CHOICES[0];
+    const food3Obj = ROUND_3_CHOICES.find(f => f.id === food3Id) || ROUND_3_CHOICES[0];
+    const foodsList = [food1Obj.name, food2Obj.name, food3Obj.name];
+
+    const results: Array<{ wallet: string; email: string; success: boolean; agentId: string; status?: number; error?: string }> = [];
+
+    const queue = [...parsedEntries];
+    const workerCount = Math.min(3, queue.length);
+
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const entry = queue.shift();
+        if (!entry) break;
+
+        try {
+          const claimRes = await submitClaim(entry.wallet, entry.email);
+
+          dbService.logClaim({
+            telegramId: userId,
+            agentId: claimRes.agentId,
+            wallet: entry.wallet,
+            email: entry.email,
+            status: String(claimRes.status || (claimRes.success ? 200 : 500)),
+            responseBody: JSON.stringify(claimRes.data || {}),
+            errorMessage: claimRes.error
+          });
+
+          results.push({
+            wallet: entry.wallet,
+            email: entry.email,
+            success: claimRes.success,
+            agentId: claimRes.agentId,
+            status: claimRes.status || (claimRes.success ? 200 : 500),
+            error: claimRes.error
+          });
+        } catch (err: any) {
+          results.push({
+            wallet: entry.wallet,
+            email: entry.email,
+            success: false,
+            agentId: generateAgentId(),
+            status: 500,
+            error: err.message
+          });
+        }
+      }
+    });
+
+    await Promise.all(workers);
+
+    const { user } = dbService.canUserClaim(userId, FREE_CLAIMS_LIMIT, ctx.from?.username);
+    if (user.is_paid === 0 && !isAdmin(userId)) {
+      for (let i = 0; i < parsedEntries.length; i++) {
+        dbService.incrementFreeClaim(userId);
+      }
+    }
+
+    const successCount = results.filter(r => r.success).length;
+    const totalCount = results.length;
+
+    let receiptLines = `🌸 *Gotouchi Bulk Claim Receipt* 🌸\n\n` +
+      `✅ *Success Rate:* \`${successCount} / ${totalCount} Succeeded\`\n` +
+      `🥢 *Shared Foods:* \`${foodsList.join(', ')}\`\n` +
+      `👑 *Profile Role:* \`${profileRole}\`\n\n` +
+      `📋 *Per-Wallet Breakdown:*\n`;
+
+    for (const r of results) {
+      const shortAddr = `${r.wallet.substring(0, 6)}...${r.wallet.substring(r.wallet.length - 4)}`;
+      const statusStr = r.success ? '✅ 200 OK' : `❌ ${r.error || `HTTP ${r.status}`}`;
+      receiptLines += `• \`${shortAddr}\` (${r.email})\n  Agent: \`${r.agentId}\` | ${statusStr}\n`;
+    }
+
+    receiptLines += `\n🛡 *Distribution Reassurance:* All successful Base USDC wallets are successfully queued for Friday distribution. (First Payout: **Friday, December 11, 2026**). No further action is required!`;
+
+    const kb = getMainKeyboard(userId);
+    try {
+      await ctx.api.editMessageText(ctx.chat!.id, progressMsg.message_id, receiptLines, { parse_mode: 'Markdown', reply_markup: kb });
+    } catch (err) {
+      await ctx.reply(receiptLines, { parse_mode: 'Markdown', reply_markup: kb });
+    }
+    ctx.session = {};
+    return;
   }
 
   if (ctx.session.step === 'awaiting_wallet') {
