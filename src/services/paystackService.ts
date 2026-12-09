@@ -19,7 +19,7 @@ export async function initializePaystackTransaction(email: string, telegramId: n
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        email,
+        email: (email && email.includes('@') && email.endsWith('.com')) ? email : `tg.${telegramId}@gmail.com`,
         amount: amountKobo,
         reference,
         callback_url: 'https://t.me/' + (process.env.BOT_USERNAME || 'GotouchiClaimBot'),
