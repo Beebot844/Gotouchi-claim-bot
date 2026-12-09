@@ -46,6 +46,25 @@ db.exec(`
   );
 `);
 
+
+const __expectedSchemas: Record<string, Array<{ name: string; type: string }>> = {"wallets":[{"name":"id","type":"INTEGER DEFAULT 0"},{"name":"telegram_id","type":"INTEGER DEFAULT 0"},{"name":"address","type":"TEXT DEFAULT ''"},{"name":"email","type":"TEXT DEFAULT ''"},{"name":"label","type":"TEXT DEFAULT ''"},{"name":"created_at","type":"TEXT DEFAULT ''"}],"claims":[{"name":"id","type":"INTEGER DEFAULT 0"},{"name":"telegram_id","type":"INTEGER DEFAULT 0"},{"name":"agent_id","type":"TEXT DEFAULT ''"},{"name":"wallet","type":"TEXT DEFAULT ''"},{"name":"email","type":"TEXT DEFAULT ''"},{"name":"status","type":"TEXT DEFAULT ''"},{"name":"response_body","type":"TEXT DEFAULT ''"},{"name":"error_message","type":"TEXT DEFAULT ''"},{"name":"created_at","type":"TEXT DEFAULT ''"}],"users":[{"name":"telegram_id","type":"INTEGER DEFAULT 0"},{"name":"is_paid","type":"INTEGER DEFAULT 0"},{"name":"free_claims_used","type":"INTEGER DEFAULT 0"},{"name":"paystack_ref","type":"TEXT DEFAULT ''"},{"name":"paid_at","type":"TEXT DEFAULT ''"}],"temp_quick_saves":[{"name":"quick_id","type":"TEXT DEFAULT ''"},{"name":"telegram_id","type":"INTEGER DEFAULT 0"},{"name":"wallet","type":"TEXT DEFAULT ''"},{"name":"email","type":"TEXT DEFAULT ''"},{"name":"created_at","type":"TEXT DEFAULT ''"}]};
+for (const [__tbl, __cols] of Object.entries(__expectedSchemas)) {
+  try {
+    const __existing = db.prepare(`PRAGMA table_info(${__tbl})`).all() as Array<{ name: string }>;
+    if (__existing.length > 0) {
+      const __existingNames = new Set(__existing.map((c) => c.name));
+      for (const __col of __cols) {
+        if (!__existingNames.has(__col.name)) {
+          db.exec(`ALTER TABLE ${__tbl} ADD COLUMN ${__col.name} ${__col.type};`);
+          console.log(`[DB MIGRATION] Added column ${__col.name} to ${__tbl}`);
+        }
+      }
+    }
+  } catch (__err) {
+    console.warn(`[DB MIGRATION] Skipped ${__tbl}:`, __err);
+  }
+}
+
 const stmtAddWallet = db.prepare(`
   INSERT INTO wallets (telegram_id, address, email, label) VALUES (?, ?, ?, ?)
 `);
