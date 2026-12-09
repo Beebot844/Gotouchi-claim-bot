@@ -1,4 +1,5 @@
 import { Bot, Context, InlineKeyboard, session, SessionFlavor } from 'grammy';
+import { run, sequentialize } from '@grammyjs/runner';
 import dotenv from 'dotenv';
 import { dbService, SavedWallet } from '../db/database';
 import { submitClaim, checkEndpointHealth, generateAgentId, ROUND_1_CHOICES, ROUND_2_CHOICES, ROUND_3_CHOICES } from '../services/claimClient';
@@ -34,6 +35,10 @@ interface SessionData {
 type MyContext = Context & SessionFlavor<SessionData>;
 
 const bot = new Bot<MyContext>(token);
+
+bot.use(sequentialize((ctx: MyContext) => {
+  return ctx.chat?.id?.toString() || ctx.from?.id?.toString();
+}));
 
 bot.use(session({
   initial(): SessionData {
@@ -640,6 +645,7 @@ bot.on('message:text', async (ctx: MyContext) => {
         } catch (err) {
           failed++;
         }
+        await new Promise((resolve) => setTimeout(resolve, 50));
       }
 
       if (ctx.chat) {
@@ -712,5 +718,5 @@ bot.catch((err) => {
   console.error('Bot error:', err);
 });
 
-bot.start();
-console.log('Gotouchi Claim Bot started successfully with Admin Panel & Paywall.');
+run(bot);
+console.log('Gotouchi Claim Bot started successfully with @grammyjs/runner concurrency, Admin Panel & Paywall.');

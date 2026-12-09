@@ -3,6 +3,13 @@ import { fetch } from 'undici';
 const PAYSTACK_SECRET_KEY = (process.env.PAYSTACK_SECRET_KEY || process.env.PAYSTACK_KEY || '').trim();
 const PRICE_NGN = parseInt(process.env.PRICE_NGN || '500', 10);
 
+function fetchWithTimeout(url: string, options: any = {}): Promise<any> {
+  return fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(15000)
+  });
+}
+
 export async function initializePaystackTransaction(email: string, telegramId: number): Promise<{ authorization_url?: string; reference?: string; error?: string }> {
   if (!PAYSTACK_SECRET_KEY) {
     return { error: 'PAYSTACK_SECRET_KEY (or PAYSTACK_KEY) is not configured in environment variables.' };
@@ -12,7 +19,7 @@ export async function initializePaystackTransaction(email: string, telegramId: n
   const reference = `gotouchi_${telegramId}_${Date.now()}`;
 
   try {
-    const res = await fetch('https://api.paystack.co/transaction/initialize', {
+    const res: any = await fetchWithTimeout('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${PAYSTACK_SECRET_KEY}`,
@@ -53,7 +60,7 @@ export async function verifyPaystackTransaction(reference: string): Promise<{ su
   }
 
   try {
-    const res = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+    const res: any = await fetchWithTimeout(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${PAYSTACK_SECRET_KEY}`

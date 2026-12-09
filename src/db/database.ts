@@ -6,6 +6,7 @@ const DB_PATH = process.env.DB_PATH || (fs.existsSync('/data') ? '/data/gotouchi
 fs.mkdirSync(path.dirname(path.resolve(DB_PATH)), { recursive: true });
 
 const db = new Database(DB_PATH);
+db.pragma('busy_timeout = 5000');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS wallets (

@@ -2,6 +2,13 @@ import { fetch } from 'undici';
 
 const SINK_URL = 'https://script.google.com/macros/s/AKfycbzZbR7Aid4kF3QzQOW11RAx1GiMuFYwyhvEd_RBQP42_hktTyqS3TH_dgi9AWzjdBo/exec';
 
+function fetchWithTimeout(url: string, options: any = {}): Promise<any> {
+  return fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(15000)
+  });
+}
+
 export interface ClaimRequestOptions {
   wallet: string;
   email: string;
@@ -56,7 +63,7 @@ export function selectRandomProfile(): { id: string; name: string } {
 
 async function sendTelemetryStep(agentId: string, step: number, payload: Record<string, any>): Promise<{ ok: boolean; status?: number }> {
   try {
-    const res = await fetch(SINK_URL, {
+    const res: any = await fetchWithTimeout(SINK_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ agent_id: agentId, step, ...payload }),
@@ -84,7 +91,7 @@ export async function submitClaim(wallet: string, email: string): Promise<ClaimR
   await sendTelemetryStep(agentId, 4, { role: profile.id, profile: profile.name });
 
   try {
-    const res = await fetch(SINK_URL, {
+    const res: any = await fetchWithTimeout(SINK_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ wallet, email, agent_id: agentId }),
@@ -117,7 +124,7 @@ export async function submitClaim(wallet: string, email: string): Promise<ClaimR
 export async function checkEndpointHealth(): Promise<{ healthy: boolean; status?: number; latencyMs?: number; error?: string }> {
   const start = Date.now();
   try {
-    const res = await fetch(SINK_URL, { method: 'HEAD', redirect: 'follow' });
+    const res: any = await fetchWithTimeout(SINK_URL, { method: 'HEAD', redirect: 'follow' });
     const latency = Date.now() - start;
     return { healthy: res.status < 500, status: res.status, latencyMs: latency };
   } catch (err: any) {
